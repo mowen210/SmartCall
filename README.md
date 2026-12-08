@@ -46,4 +46,4 @@ sudo bash deploy/oneclick.sh
 sudo bash deploy/oneclick.sh --with-maxkb
 ```
 
-脚本会自动检测并安装缺失的 Docker / Docker Compose（已安装跳过），并通过 Docker 部署 MySQL、Redis、Asterisk、后端和前端；MaxKB 默认不安装，`--with-maxkb` 可选启用。已存在的容器、镜像和已初始化的数据库会自动跳过。详见 [deploy/README.md](./deploy/README.md)。
+脚本会自动检测并安装缺失的 Docker / Docker Compose（已安装跳过），通过 `apt` 安装 MySQL，并用 Docker 部署 Redis、Asterisk、后端和前端；MaxKB 默认不安装，`--with-maxkb` 可选启用。已存在的组件、镜像和已初始化的数据库会自动跳过。详见 [deploy/README.md](./deploy/README.md)。

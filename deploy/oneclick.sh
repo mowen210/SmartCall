@@ -161,6 +161,168 @@ compose() {
   fi
 }
 
+# ---------- Docker Hub 访问 ----------
+MIRROR_RETRY=0
+
+ensure_docker_hub_access() {
+  if curl -sS --connect-timeout 10 https://registry-1.docker.io/v2/ -o /dev/null 2>/dev/null; then
+    return
+  fi
+  warn "Docker Hub 不可达，尝试配置镜像加速..."
+  configure_docker_mirror || true
+}
+
+configure_docker_mirror() {
+  if [ -z "${DOCKER_REGISTRY_MIRRORS:-}" ]; then
+    warn "未配置 DOCKER_REGISTRY_MIRRORS，跳过镜像加速配置"
+    return 1
+  fi
+  if ! command -v jq >/dev/null 2>&1; then
+    install_pkgs jq || true
+  fi
+  if ! command -v jq >/dev/null 2>&1; then
+    warn "jq 不可用，无法自动配置镜像加速，请手动配置 /etc/docker/daemon.json"
+    return 1
+  fi
+
+  local mirrors_json
+  mirrors_json="$(printf '%s' "$DOCKER_REGISTRY_MIRRORS" | tr ',' '\n' | sed '/^[[:space:]]*$/d' | jq -R . | jq -s .)"
+  if [ "$mirrors_json" = "[]" ]; then
+    warn "DOCKER_REGISTRY_MIRRORS 为空，跳过镜像加速配置"
+    return 1
+  fi
+
+  local current
+  current="$(docker info --format '{{json .RegistryConfig.Mirrors}}' 2>/dev/null || echo '[]')"
+  if printf '%s' "$current" | jq -e --argjson mirrors "$mirrors_json" \
+    '((($mirrors - (. // [])) | length) == 0)' >/dev/null 2>&1; then
+    log "Docker 镜像加速已配置，跳过"
+    return 0
+  fi
+
+  log "配置 Docker 镜像加速: $DOCKER_REGISTRY_MIRRORS"
+  mkdir -p /etc/docker
+  local tmp
+  tmp="$(mktemp)"
+  if [ -f /etc/docker/daemon.json ] && jq empty /etc/docker/daemon.json >/dev/null 2>&1; then
+    cp /etc/docker/daemon.json "/etc/docker/daemon.json.bak.$(date +%Y%m%d%H%M%S)"
+    jq --argjson mirrors "$mirrors_json" \
+      '. + {registry-mirrors: (((.registry-mirrors // []) + $mirrors) | unique)}' \
+      /etc/docker/daemon.json > "$tmp"
+  else
+    if [ -f /etc/docker/daemon.json ]; then
+      warn "现有 /etc/docker/daemon.json 不是合法 JSON，将备份后覆盖"
+      cp /etc/docker/daemon.json "/etc/docker/daemon.json.bak.$(date +%Y%m%d%H%M%S)"
+    fi
+    jq -n --argjson mirrors "$mirrors_json" '{registry-mirrors: $mirrors}' > "$tmp"
+  fi
+  mv "$tmp" /etc/docker/daemon.json
+  chmod 644 /etc/docker/daemon.json
+
+  systemctl restart docker >/dev/null 2>&1 || service docker restart >/dev/null 2>&1 || true
+  local i
+  for i in $(seq 1 30); do
+    if docker info >/dev/null 2>&1; then
+      break
+    fi
+    sleep 2
+  done
+  docker info >/dev/null 2>&1 || die "配置镜像加速后 Docker 未就绪"
+  log "Docker 镜像加速配置完成"
+}
+
+# ---------- MySQL（宿主机安装） ----------
+mysql_admin() {
+  if [ -n "${MYSQL_ROOT_PASSWORD:-}" ] && mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -e 'SELECT 1' >/dev/null 2>&1; then
+    mysql -uroot -p"$MYSQL_ROOT_PASSWORD" "$@"
+  elif mysql -uroot -e 'SELECT 1' >/dev/null 2>&1; then
+    mysql -uroot "$@"
+  else
+    die "无法连接 MySQL，请检查 deploy/.env 中的 MYSQL_ROOT_PASSWORD，或确认 root 可通过 auth_socket 登录"
+  fi
+}
+
+set_mysql_root_password() {
+  if [ -z "${MYSQL_ROOT_PASSWORD:-}" ]; then
+    die "MYSQL_ROOT_PASSWORD 为空，无法设置 MySQL root 密码"
+  fi
+  if mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -e 'SELECT 1' >/dev/null 2>&1; then
+    return
+  fi
+  if ! mysql -uroot -e 'SELECT 1' >/dev/null 2>&1; then
+    die "无法以 auth_socket 连接 MySQL，无法设置 root 密码"
+  fi
+  mysql -uroot <<SQL
+ALTER USER 'root'@'localhost' IDENTIFIED WITH mysql_native_password BY '${MYSQL_ROOT_PASSWORD}';
+FLUSH PRIVILEGES;
+SQL
+  mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -e 'SELECT 1' >/dev/null 2>&1 \
+    || die "MySQL root 密码设置失败"
+}
+
+configure_mysql_bind() {
+  local conf=""
+  if [ -f /etc/mysql/mysql.conf.d/mysqld.cnf ]; then
+    conf=/etc/mysql/mysql.conf.d/mysqld.cnf
+  elif [ -f /etc/mysql/mariadb.conf.d/50-server.cnf ]; then
+    conf=/etc/mysql/mariadb.conf.d/50-server.cnf
+  elif [ -f /etc/my.cnf ]; then
+    conf=/etc/my.cnf
+  fi
+  if [ -z "$conf" ]; then
+    warn "未找到 MySQL 配置文件，跳过 bind-address 配置"
+    return
+  fi
+  if grep -q '^bind-address = 0.0.0.0' "$conf"; then
+    return
+  fi
+  if grep -q '^bind-address' "$conf"; then
+    sed -i 's/^bind-address.*/bind-address = 0.0.0.0/' "$conf"
+  else
+    echo 'bind-address = 0.0.0.0' >> "$conf"
+  fi
+  systemctl restart mysql >/dev/null 2>&1 || systemctl restart mariadb >/dev/null 2>&1 \
+    || systemctl restart mysqld >/dev/null 2>&1 || service mysql restart >/dev/null 2>&1 || true
+  local i
+  for i in $(seq 1 30); do
+    if mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -e 'SELECT 1' >/dev/null 2>&1; then
+      break
+    fi
+    sleep 2
+  done
+  mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -e 'SELECT 1' >/dev/null 2>&1 \
+    || die "MySQL 重启后未就绪"
+  log "MySQL bind-address 已配置为 0.0.0.0"
+}
+
+ensure_mysql() {
+  if ! command -v mysqld >/dev/null 2>&1 && ! command -v mariadbd >/dev/null 2>&1; then
+    log "未检测到 MySQL，开始安装 mysql-server..."
+    install_pkgs mysql-server
+  else
+    log "MySQL 已安装，跳过"
+  fi
+
+  systemctl enable --now mysql >/dev/null 2>&1 \
+    || systemctl enable --now mariadb >/dev/null 2>&1 \
+    || systemctl enable --now mysqld >/dev/null 2>&1 \
+    || service mysql start >/dev/null 2>&1 || true
+
+  local i
+  for i in $(seq 1 60); do
+    if mysql -uroot -e 'SELECT 1' >/dev/null 2>&1 || mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -e 'SELECT 1' >/dev/null 2>&1; then
+      break
+    fi
+    sleep 2
+  done
+  if ! mysql -uroot -e 'SELECT 1' >/dev/null 2>&1 && ! mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -e 'SELECT 1' >/dev/null 2>&1; then
+    die "MySQL 未就绪，请执行: systemctl status mysql"
+  fi
+
+  set_mysql_root_password
+  configure_mysql_bind
+}
+
 # ---------- 基础工具 ----------
 ensure_base_tools() {
   local missing=()
@@ -291,7 +453,7 @@ preflight_ports() {
   fi
   local conflicts=()
   local p
-  local ports=("$MYSQL_PORT" "$REDIS_PORT" "$WEB_PORT" 9999 4573 8091 5060 5038)
+  local ports=("$REDIS_PORT" "$WEB_PORT" 9999 4573 8091 5060 5038)
   if maxkb_enabled; then
     ports+=("$MAXKB_PORT")
   fi
@@ -338,7 +500,6 @@ ensure_asterisk_image() {
 # ---------- 基础镜像 ----------
 pull_base_images() {
   local need=0
-  docker image inspect mysql:8.0 >/dev/null 2>&1 || need=1
   docker image inspect redis:7-alpine >/dev/null 2>&1 || need=1
   if maxkb_enabled; then
     docker image inspect "$MAXKB_IMAGE" >/dev/null 2>&1 || need=1
@@ -347,18 +508,27 @@ pull_base_images() {
     log "基础镜像已存在，跳过拉取"
     return
   fi
-  local services=(mysql redis)
-  local label="MySQL/Redis"
+  local services=(redis)
+  local label="Redis"
   if maxkb_enabled; then
     services+=(maxkb)
-    label="MySQL/Redis/MaxKB"
+    label="Redis/MaxKB"
   fi
   log "拉取基础镜像（${label}）..."
   if ! compose pull "${services[@]}"; then
-    if maxkb_enabled; then
-      die "基础镜像拉取失败，请检查网络；MaxKB 可在 deploy/.env 中将 MAXKB_IMAGE 改为可访问的镜像地址"
+    if [ "$MIRROR_RETRY" -eq 0 ]; then
+      MIRROR_RETRY=1
+      warn "基础镜像拉取失败，尝试配置镜像加速后重试..."
+      configure_docker_mirror || true
+      if ! compose pull "${services[@]}"; then
+        die "基础镜像拉取失败，请检查网络，或在 deploy/.env 中配置 DOCKER_REGISTRY_MIRRORS"
+      fi
+    else
+      if maxkb_enabled; then
+        die "基础镜像拉取失败，请检查网络；MaxKB 可在 deploy/.env 中将 MAXKB_IMAGE 改为可访问的镜像地址"
+      fi
+      die "基础镜像拉取失败，请检查网络，或在 deploy/.env 中配置 DOCKER_REGISTRY_MIRRORS"
     fi
-    die "基础镜像拉取失败，请检查网络"
   fi
 }
 
@@ -428,7 +598,7 @@ wait_http() {
 # ---------- 数据库 ----------
 init_database() {
   local marker
-  marker="$(docker exec smartcall-mysql mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -N -e \
+  marker="$(mysql_admin -N -e \
     "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='${MYSQL_DATABASE}' AND table_name='deploy_meta';" \
     2>/dev/null || echo 0)"
   if [ "${marker:-0}" -gt 0 ]; then
@@ -437,26 +607,28 @@ init_database() {
   fi
 
   log "初始化数据库..."
-  docker exec -i smartcall-mysql mysql -uroot -p"$MYSQL_ROOT_PASSWORD" <<SQL
+  mysql_admin <<SQL
+CREATE DATABASE IF NOT EXISTS \`${MYSQL_DATABASE}\`
+  DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;
 CREATE DATABASE IF NOT EXISTS \`smartaster_asterisk\`
   DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;
+CREATE USER IF NOT EXISTS '${MYSQL_USER}'@'%' IDENTIFIED WITH mysql_native_password BY '${MYSQL_PASSWORD}';
+ALTER USER '${MYSQL_USER}'@'%' IDENTIFIED WITH mysql_native_password BY '${MYSQL_PASSWORD}';
+GRANT ALL PRIVILEGES ON \`${MYSQL_DATABASE}\`.* TO '${MYSQL_USER}'@'%';
 GRANT ALL PRIVILEGES ON \`smartaster_asterisk\`.* TO '${MYSQL_USER}'@'%';
 FLUSH PRIVILEGES;
 SQL
 
   log "导入核心表..."
-  docker exec -i smartcall-mysql mysql -uroot -p"$MYSQL_ROOT_PASSWORD" "$MYSQL_DATABASE" \
-    < "$BACKEND_DIR/sql/mysql_create_core.sql"
+  mysql_admin "$MYSQL_DATABASE" < "$BACKEND_DIR/sql/mysql_create_core.sql"
 
   log "导入业务数据..."
-  docker exec -i smartcall-mysql mysql -uroot -p"$MYSQL_ROOT_PASSWORD" "$MYSQL_DATABASE" \
-    < "$BACKEND_DIR/sql/mysql_smartaster.sql"
+  mysql_admin "$MYSQL_DATABASE" < "$BACKEND_DIR/sql/mysql_smartaster.sql"
 
   log "导入 Asterisk 配置表..."
-  docker exec -i smartcall-mysql mysql -uroot -p"$MYSQL_ROOT_PASSWORD" smartaster_asterisk \
-    < "$BACKEND_DIR/sql/mysql_asterisk.sql"
+  mysql_admin smartaster_asterisk < "$BACKEND_DIR/sql/mysql_asterisk.sql"
 
-  docker exec -i smartcall-mysql mysql -uroot -p"$MYSQL_ROOT_PASSWORD" "$MYSQL_DATABASE" <<SQL
+  mysql_admin "$MYSQL_DATABASE" <<SQL
 CREATE TABLE IF NOT EXISTS \`deploy_meta\` (
   \`k\` varchar(50) NOT NULL,
   \`v\` varchar(100) DEFAULT NULL,
@@ -475,8 +647,11 @@ main() {
   ensure_base_tools
   ensure_docker
   prepare_env
+  ensure_docker_hub_access
   compose config -q || die "docker-compose.yml 配置校验失败"
   preflight_ports
+
+  ensure_mysql
 
   if ! maxkb_enabled; then
     if docker ps -a --format '{{.Names}}' | grep -q '^smartcall-maxkb$'; then
@@ -490,9 +665,8 @@ main() {
   ensure_asterisk_image
   build_app_images
 
-  log "启动 MySQL 与 Redis..."
-  compose up -d mysql redis
-  wait_container_healthy smartcall-mysql 300
+  log "启动 Redis..."
+  compose up -d redis
   wait_container_healthy smartcall-redis 120
 
   init_database
@@ -515,6 +689,7 @@ print_summary() {
   echo "  前端：      http://${host_ip}:${WEB_PORT}/"
   echo "  后端：      http://${host_ip}:9999/"
   echo "  接口文档：  http://${host_ip}:9999/doc.html"
+  echo "  MySQL：     宿主机 127.0.0.1:${MYSQL_PORT}（apt 安装）"
   if maxkb_enabled; then
     echo "  MaxKB：     http://${host_ip}:${MAXKB_PORT}/"
   else

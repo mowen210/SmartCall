@@ -238,7 +238,7 @@ docker-compose up -d
 
 ### 5.4 一键部署（Docker，推荐新服务器）
 
-`deploy/oneclick.sh` 会在 Linux 服务器上自动检测并安装缺失的 Docker / Docker Compose / curl / openssl（已安装跳过），然后通过 Docker 启动 MySQL、Redis、Asterisk、后端和前端；MaxKB 默认不安装，需要时用 `--with-maxkb` 启用。已存在的容器、镜像和已初始化的数据库会自动跳过。详细说明见 `deploy/README.md`。
+`deploy/oneclick.sh` 会在 Linux 服务器上自动检测并安装缺失的 Docker / Docker Compose / curl / openssl（已安装跳过），通过 `apt` 安装 MySQL，再用 Docker 启动 Redis、Asterisk、后端和前端；MaxKB 默认不安装，需要时用 `--with-maxkb` 启用。已存在的组件、镜像和已初始化的数据库会自动跳过。详细说明见 `deploy/README.md`。
 
 ```bash
 # 首次部署（默认不安装 MaxKB）
@@ -253,9 +253,11 @@ sudo bash deploy/oneclick.sh --build
 
 说明：
 
-- 宿主机只需要 Docker；脚本会自动安装缺失的 Docker/Compose/curl/openssl。
+- 宿主机需要 Docker 与 MySQL：脚本通过 `apt` 安装 `mysql-server`（已安装跳过），并配置 `bind-address=0.0.0.0`、root 密码、`smartaster`/`smartaster_asterisk` 两个库和业务账号。
+- 如果宿主机已有 MySQL，请把 `deploy/.env` 的 `MYSQL_ROOT_PASSWORD` 改成现有 root 密码（或保持 root 的 auth_socket 可用）。
 - 配置文件为 `deploy/.env`，首次由 `deploy/.env.example` 生成；数据库/Redis 密码自动生成，重复执行不会覆盖。
 - MaxKB 通过 Compose profile 控制：`--with-maxkb` 会把 `COMPOSE_PROFILES=maxkb` 写入 `deploy/.env`；关闭时清空该变量并重新执行脚本。
+- Docker Hub 不可达时，脚本会按 `DOCKER_REGISTRY_MIRRORS` 自动配置 `/etc/docker/daemon.json` 并重启 Docker；可替换为自己的加速地址。
 - Asterisk 使用 host 网络，占用 `5060`、`5038`、`10000-20000/udp`；端口冲突时请先停止占用程序或修改 `.env`。
 - 预构建 Asterisk 镜像拉取失败时，脚本会下载 `asterisk-22.11.0.tar.gz` 并本地构建（编译较慢）。
 - 部署完成后访问 `http://服务器IP:8088/`，默认租户 `000000`，账号 `demo` / `123456`。
