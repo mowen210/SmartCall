@@ -2,7 +2,9 @@
 # Asterisk 开源内核只带 format_g729（仅透传的容器格式），G.729<->PCM 编解码器需外树编译，
 # 否则通话协商到 G.729 时 AudioSocket 等 PCM 消费方会报：
 # Unable to find a codec translation path: (slin) -> (g729)
-FROM andrius/asterisk:22 AS g729-builder
+# 基础镜像可通过 --build-arg ASTERISK_BASE_IMAGE 覆盖（Docker Hub 不可达时使用镜像加速地址）
+ARG ASTERISK_BASE_IMAGE=andrius/asterisk:22
+FROM ${ASTERISK_BASE_IMAGE} AS g729-builder
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -30,7 +32,8 @@ cd /usr/src/asterisk-codec-g729 && \
 make ASTERISK_INCLUDE=/usr/src/asterisk/include install
 
 # ---------- 运行阶段 ----------
-FROM andrius/asterisk:22
+ARG ASTERISK_BASE_IMAGE=andrius/asterisk:22
+FROM ${ASTERISK_BASE_IMAGE}
 
 ENV DEBIAN_FRONTEND=noninteractive
 

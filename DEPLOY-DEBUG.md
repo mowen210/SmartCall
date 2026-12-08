@@ -259,7 +259,8 @@ sudo bash deploy/oneclick.sh --build
 - MaxKB 通过 Compose profile 控制：`--with-maxkb` 会把 `COMPOSE_PROFILES=maxkb` 写入 `deploy/.env`；关闭时清空该变量并重新执行脚本。
 - Docker Hub 不可达时，脚本会按 `DOCKER_REGISTRY_MIRRORS` 自动配置 `/etc/docker/daemon.json` 并重启 Docker；可替换为自己的加速地址。
 - Asterisk 使用 host 网络，占用 `5060`、`5038`、`10000-20000/udp`；端口冲突时请先停止占用程序或修改 `.env`。
-- 预构建 Asterisk 镜像拉取失败时，脚本会下载 `asterisk-22.11.0.tar.gz` 并本地构建（编译较慢）。
+- 预构建 Asterisk 镜像拉取失败时，脚本会下载 `asterisk-22.11.0.tar.gz` 并本地构建（编译较慢）；构建优先使用 `images/andrius-asterisk-22-amd64.tar` 离线基础镜像，也可用 `ASTERISK_BASE_IMAGE` 指定镜像加速地址。
+- Docker Hub 不可达时，脚本会按 `DOCKER_REGISTRY_MIRRORS` 自动配置 `/etc/docker/daemon.json` 并重启 Docker；可替换为自己的加速地址。
 - 部署完成后访问 `http://服务器IP:8088/`，默认租户 `000000`，账号 `demo` / `123456`。
 - 部署后请修改默认密码，并在 `deploy/.env` 中配置 `DASHSCOPE_API_KEY` / `DEEPSEEK_API_KEY`。
 - 让坐席在页面「下线 → 上线」一次，同步 Asterisk 队列成员。

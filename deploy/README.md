@@ -65,6 +65,7 @@ docker compose down -v         # 停止并删除数据卷（慎用）
 - Asterisk 使用 host 网络，SIP/RTP 端口直接占用宿主机；如与现有 Asterisk 冲突，请先停止旧服务。
 - `EXTERNAL_ADDRESS` 默认自动检测宿主机 IP；公网云服务器请改成公网 IP，并放行 5060/udp、10000-20000/udp。
 - 预构建 Asterisk 镜像拉取失败时，脚本会下载 `asterisk-22.11.0.tar.gz` 本地构建，耗时较长。
+- 本地构建优先使用 `backend/script/app/asterisk/images/andrius-asterisk-22-amd64.tar` 离线基础镜像（`docker load`）；如没有该文件，可用 `ASTERISK_BASE_IMAGE` 指定镜像加速地址。
 - 默认账号：租户 `000000`，`demo` / `123456`；部署后请修改密码。
 - MySQL/Redis 密码首次运行写入 `.env` 并应用到服务配置；后续修改 `.env` 后需同步修改 MySQL/Redis 配置并重启。
 - 如启用了 ufw/firewalld，请放行 3306/6379（至少允许 Docker 网桥访问）以及 5060/udp、10000-20000/udp。

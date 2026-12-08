@@ -166,9 +166,11 @@ MIRROR_RETRY=0
 
 ensure_docker_hub_access() {
   if curl -sS --connect-timeout 10 https://registry-1.docker.io/v2/ -o /dev/null 2>/dev/null; then
-    return
+    log "Docker Hub 可达"
+  else
+    warn "Docker Hub 不可达，尝试配置镜像加速..."
   fi
-  warn "Docker Hub 不可达，尝试配置镜像加速..."
+  # 始终确保镜像加速已配置（幂等），避免 auth.docker.io 等令牌端点被墙
   configure_docker_mirror || true
 }
 
@@ -484,6 +486,14 @@ prepare_env() {
     esac
   fi
 
+  # 旧版 .env 可能缺少以下配置，补默认值（已存在但留空表示用户主动关闭）
+  if ! grep -q '^DOCKER_REGISTRY_MIRRORS=' "$ENV_FILE"; then
+    set_env_value DOCKER_REGISTRY_MIRRORS "https://docker.m.daocloud.io,https://docker.1ms.run,https://hub.rat.dev"
+  fi
+  if ! grep -q '^ASTERISK_BASE_IMAGE=' "$ENV_FILE"; then
+    set_env_value ASTERISK_BASE_IMAGE "andrius/asterisk:22"
+  fi
+
   # 加载最终配置
   set -a
   # shellcheck disable=SC1090
@@ -497,6 +507,7 @@ prepare_env() {
   MYSQL_DATABASE="${MYSQL_DATABASE:-smartaster}"
   MYSQL_USER="${MYSQL_USER:-smartcall}"
   ASTERISK_IMAGE="${ASTERISK_IMAGE:-docker.qidiangk.com/smart/asterisk:22}"
+  ASTERISK_BASE_IMAGE="${ASTERISK_BASE_IMAGE:-andrius/asterisk:22}"
   MAXKB_IMAGE="${MAXKB_IMAGE:-registry.fit2cloud.com/maxkb/maxkb:v2.10.5-lts}"
 }
 
@@ -553,8 +564,27 @@ build_asterisk_image() {
       "https://downloads.asterisk.org/pub/telephony/asterisk/asterisk-22.11.0.tar.gz" \
       -o "$tarball" || die "下载失败，请手动下载并放置到: $tarball"
   fi
-  log "本地构建 Asterisk 镜像（编译较慢，请耐心等待）..."
-  docker build -t "$ASTERISK_IMAGE" "$image_dir"
+
+  # 优先使用离线基础镜像，避免 Docker Hub 不可达导致构建失败
+  local base_image="$ASTERISK_BASE_IMAGE"
+  local base_tar="$image_dir/andrius-asterisk-22-amd64.tar"
+  if [ -f "$base_tar" ]; then
+    log "检测到离线基础镜像，导入: $base_tar"
+    local loaded
+    loaded="$(docker load -i "$base_tar" 2>/dev/null | sed -n 's/^Loaded image: //p' | head -n1)"
+    if [ -n "$loaded" ]; then
+      base_image="$loaded"
+    elif docker image inspect andrius/asterisk:22 >/dev/null 2>&1; then
+      base_image="andrius/asterisk:22"
+    elif docker image inspect andrius/asterisk:latest >/dev/null 2>&1; then
+      base_image="andrius/asterisk:latest"
+    else
+      warn "离线基础镜像导入失败，继续使用: $base_image"
+    fi
+  fi
+
+  log "本地构建 Asterisk 镜像（基础镜像: ${base_image}，编译较慢，请耐心等待）..."
+  docker build --build-arg ASTERISK_BASE_IMAGE="$base_image" -t "$ASTERISK_IMAGE" "$image_dir"
 }
 
 ensure_asterisk_image() {
