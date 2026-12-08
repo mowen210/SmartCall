@@ -645,6 +645,7 @@ SELECT COUNT(*) FROM smartaster.tb_core_client WHERE client_code = 'admin';
 | 页面白屏、`/assets/*` 404 | `VITE_BASE` 与部署路径不一致 | 以正确 `VITE_BASE` 重新构建，检查 Nginx `root` |
 | 跨域报错 | 前后端分域且网关未放行 | 改为同域反代，或配置精确 Origin 与预检 |
 | ASR/TTS 无响应或鉴权失败 | API Key 无效、模型名错误、采样率不匹配 | 核对 Key、模型名与 `sample-rate`，查看节点级配置 |
+| 转人工后在线坐席不振铃 | 流程节点配置的是中文坐席组名，而 Asterisk 队列是 ASCII 名；或坐席未真正加入队列、分机未注册 | 部署 `TransferGranter` 队列名映射修复；坐席下线再上线同步队列；用 `queue show <队列名>`、`pjsip show endpoint <分机>` 核对 |
 | 接口 502 | 后端未启动或 upstream 地址错误 | `curl 127.0.0.1:9999/actuator/health`，检查 Nginx upstream |
 | 端口冲突 | `9999`/`4573`/`8091`/`9010` 等被占用 | 调整端口或停止占用进程 |
 | 文件上传失败 | 超过 10MB/20MB 限制或存储路径不可写 | 调整 multipart 限制，检查 `JPOWER_FILE_SERVER_PATH` |
