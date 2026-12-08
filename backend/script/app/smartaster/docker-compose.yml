@@ -1,0 +1,13 @@
+services:
+  smartaster:
+    image: "docker.qidiangk.com/smartaster/smart-boot:1.0.8"
+    hostname: "smartaster"
+    container_name: "smartaster"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    privileged: true
+    ports:
+      - "4573:4573"
+      - "8091:8091"
+      - "9999:9999"
+    restart: always

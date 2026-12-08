@@ -1,0 +1,9 @@
+services:
+  maxkb:
+    image: registry.fit2cloud.com/maxkb/maxkb:v2.10.5-lts
+    container_name: maxkb
+    restart: always
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./data:/opt/maxkb

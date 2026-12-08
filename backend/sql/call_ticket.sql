@@ -1,0 +1,33 @@
+-- 通话工单表（SmartCall v2 增量迁移）
+-- 执行库：smartaster
+CREATE TABLE IF NOT EXISTS `call_ticket` (
+  `id` bigint(0) NOT NULL COMMENT '工单ID',
+  `ticket_no` varchar(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NOT NULL COMMENT '工单编号',
+  `call_id` bigint(0) NULL DEFAULT NULL COMMENT '关联通话ID',
+  `phone` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NULL DEFAULT NULL COMMENT '客户号码',
+  `customer_name` varchar(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NULL DEFAULT NULL COMMENT '客户姓名',
+  `title` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NOT NULL COMMENT '工单标题',
+  `type` varchar(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NULL DEFAULT '咨询' COMMENT '工单类型',
+  `priority` varchar(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NULL DEFAULT '普通' COMMENT '优先级',
+  `status` varchar(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NULL DEFAULT '待处理' COMMENT '处理状态',
+  `description` text CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NULL COMMENT '问题描述',
+  `assignee` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NULL DEFAULT '未分配' COMMENT '处理人',
+  `assignee_id` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NULL DEFAULT NULL COMMENT '处理人用户ID',
+  `completed_at` datetime(0) NULL DEFAULT NULL COMMENT '完成时间',
+  `completion_note` text CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NULL COMMENT '处理备注',
+  `attachments_json` text CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NULL COMMENT '附件信息JSON',
+  `source` varchar(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NULL DEFAULT '通话记录' COMMENT '来源',
+  `recording` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NULL DEFAULT NULL COMMENT '录音文件ID',
+  `create_org` bigint(0) NULL DEFAULT NULL COMMENT '创建部门',
+  `create_user` bigint(0) NOT NULL DEFAULT 1 COMMENT '创建人',
+  `create_time` datetime(0) NOT NULL DEFAULT CURRENT_TIMESTAMP(0) COMMENT '创建时间',
+  `update_user` int(0) NOT NULL DEFAULT 1 COMMENT '更新人',
+  `update_time` datetime(0) NOT NULL DEFAULT CURRENT_TIMESTAMP(0) ON UPDATE CURRENT_TIMESTAMP(0) COMMENT '更新时间',
+  `delete_time` bigint(0) NOT NULL DEFAULT 0 COMMENT '删除时间',
+  `tenant_code` varchar(6) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NULL DEFAULT '000000' COMMENT '所属租户',
+  PRIMARY KEY (`id`) USING BTREE,
+  UNIQUE INDEX `uk_call_ticket_no` (`ticket_no`) USING BTREE,
+  INDEX `idx_call_ticket_call_id` (`call_id`) USING BTREE,
+  INDEX `idx_call_ticket_status` (`status`) USING BTREE,
+  INDEX `idx_call_ticket_create_time` (`create_time`) USING BTREE
+) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_general_ci COMMENT = '通话工单' ROW_FORMAT = Dynamic;

@@ -1,0 +1,31 @@
+services:
+  asterisk:
+    # 如果是使用仓库镜像，请修改为docker.qidiangk.com/smart/asterisk:22
+    image: smart/asterisk:22
+    hostname: "smart-asterisk"
+    container_name: "asterisk"
+    network_mode: "host"
+#    extra_hosts:
+#      - "host.docker.internal:host-gateway"
+    environment:
+      - TZ=Asia/Shanghai
+      # 数据库地址
+      - DB_HOST=127.0.0.1
+      # 数据库端口
+      - DB_PORT=3306
+      # 数据库用户名
+      - DB_USERNAME=root
+      # 数据库密码
+      - DB_PASSWORD=Mowen1998
+      # 数据库名称
+      - DB_DATABASE=asterisk
+      # 外网地址，如果和pbx、vos等下游服务部署在同一局域网可去掉这个配置，如果需要互联网访问需要配置成本服务部署机器的外网地址
+      - EXTERNAL_ADDRESS=192.168.1.100
+      # AGI地址，填入呼叫中心服务访问地址
+      - AGI_HOST=192.168.1.4
+
+    volumes:
+#      - ./conf/:/etc/asterisk
+      - ./log:/var/log/asterisk
+      - /data/:/data
+    restart: always

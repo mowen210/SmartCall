@@ -1,0 +1,19 @@
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# Build outputs
+target/
+node_modules/
+dist/
+logs/
+*.log
+
+# Local env
+.env.local
+.env.*.local
+
+# OS
+.DS_Store
+Thumbs.db

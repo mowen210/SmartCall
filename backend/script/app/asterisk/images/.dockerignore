@@ -1,0 +1,2 @@
+# 基础镜像只用于 docker load，不需要进入 docker build 上下文
+andrius-asterisk-22-amd64.tar

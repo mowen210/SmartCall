@@ -1,0 +1,20 @@
+{
+  "name": "smartcall-frontend",
+  "version": "1.0.4",
+  "private": true,
+  "type": "module",
+  "description": "SmartCall AI 智能客服呼叫中心前端",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "build": "vite build",
+    "preview": "vite preview --host 0.0.0.0"
+  },
+  "dependencies": {
+    "vue": "^3.5.13",
+    "vue-router": "^4.5.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^5.2.1",
+    "vite": "^6.0.7"
+  }
+}
