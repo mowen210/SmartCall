@@ -1,27 +1,10 @@
 # SmartCall 一键部署编排（Linux + Docker）
 # 由 deploy/oneclick.sh 调用；变量来自 deploy/.env
-# 说明：MySQL 通过 apt 安装在宿主机；Redis/Asterisk/MaxKB/后端/前端 运行在 Docker。
+# 说明：MySQL、Redis 通过 apt 安装在宿主机；Asterisk/MaxKB/后端/前端 运行在 Docker。
 #       Asterisk 使用 host 网络以直接使用 RTP 10000-20000 端口，
-#       后端通过 host.docker.internal 访问宿主机上的 MySQL 与 Asterisk AMI。
+#       后端通过 host.docker.internal 访问宿主机上的 MySQL、Redis 与 Asterisk AMI。
 
 services:
-  redis:
-    image: redis:7-alpine
-    container_name: smartcall-redis
-    restart: unless-stopped
-    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD}", "--appendonly", "yes"]
-    ports:
-      - "${REDIS_PORT:-6379}:6379"
-    volumes:
-      - redis_data:/data
-    healthcheck:
-      test: ["CMD-SHELL", "redis-cli -a ${REDIS_PASSWORD} ping | grep PONG"]
-      interval: 10s
-      timeout: 5s
-      retries: 20
-    networks:
-      - smartcall
-
   maxkb:
     profiles:
       - maxkb
@@ -80,7 +63,8 @@ services:
       DB_ASTERISK_NAME: smartaster_asterisk
       DB_ASTERISK_USERNAME: ${MYSQL_USER:-smartcall}
       DB_ASTERISK_PASSWORD: ${MYSQL_PASSWORD}
-      REDIS_HOST: redis
+      REDIS_HOST: host.docker.internal
+      REDIS_PORT: ${REDIS_PORT:-6379}
       REDIS_PASSWORD: ${REDIS_PASSWORD}
       ASTERISK_AMI_HOST: host.docker.internal
       ASTERISK_AMI_PORT: "5038"
@@ -111,8 +95,6 @@ services:
       - backend_data:/data
       - backend_logs:/app/logs
     depends_on:
-      redis:
-        condition: service_healthy
       asterisk:
         condition: service_healthy
     healthcheck:
@@ -148,7 +130,6 @@ networks:
     driver: bridge
 
 volumes:
-  redis_data:
   maxkb_data:
   asterisk_log:
   asterisk_data:

@@ -10,11 +10,11 @@
 # 功能：
 #   1. 检测并安装缺失的 Docker / Docker Compose / curl / openssl（已安装跳过）
 #   2. 自动生成 deploy/.env（数据库/Redis 密码、SIP 外网地址等）
-#   3. 启动 MySQL、Redis，首次运行自动导入 SQL
+#   3. 通过 apt 安装/启动 MySQL 与 Redis，首次运行自动导入 SQL
 #   4. 启动 Asterisk、后端、前端；MaxKB 默认不安装，--with-maxkb 可选启用
 #
 # 说明：
-#   - 所有组件均运行在 Docker 中，宿主机只需要 Docker。
+#   - MySQL、Redis 通过 apt 安装在宿主机；Asterisk/MaxKB/后端/前端 运行在 Docker。
 #   - Asterisk 使用 host 网络，直接占用 5060/5038/10000-20000 端口。
 #   - 重复执行不会重复初始化数据库，也不会覆盖已有 deploy/.env。
 # ============================================================================
@@ -323,6 +323,79 @@ ensure_mysql() {
   configure_mysql_bind
 }
 
+# ---------- Redis（宿主机安装） ----------
+configure_redis() {
+  local conf=""
+  if [ -f /etc/redis/redis.conf ]; then
+    conf=/etc/redis/redis.conf
+  elif [ -f /etc/redis.conf ]; then
+    conf=/etc/redis.conf
+  fi
+  if [ -z "$conf" ]; then
+    warn "未找到 Redis 配置文件，跳过 bind/port/requirepass 配置"
+    return
+  fi
+
+  if grep -q '^bind ' "$conf"; then
+    sed -i 's/^bind .*/bind 0.0.0.0/' "$conf"
+  else
+    echo 'bind 0.0.0.0' >> "$conf"
+  fi
+
+  if grep -q '^port ' "$conf"; then
+    sed -i "s/^port .*/port ${REDIS_PORT}/" "$conf"
+  else
+    echo "port ${REDIS_PORT}" >> "$conf"
+  fi
+
+  if grep -q '^requirepass ' "$conf"; then
+    sed -i "s/^requirepass .*/requirepass ${REDIS_PASSWORD}/" "$conf"
+  else
+    echo "requirepass ${REDIS_PASSWORD}" >> "$conf"
+  fi
+
+  systemctl restart redis-server >/dev/null 2>&1 || systemctl restart redis >/dev/null 2>&1 \
+    || service redis-server restart >/dev/null 2>&1 || true
+  local i
+  for i in $(seq 1 30); do
+    if redis-cli -h 127.0.0.1 -p "$REDIS_PORT" -a "$REDIS_PASSWORD" ping >/dev/null 2>&1; then
+      break
+    fi
+    sleep 2
+  done
+  redis-cli -h 127.0.0.1 -p "$REDIS_PORT" -a "$REDIS_PASSWORD" ping >/dev/null 2>&1 \
+    || die "Redis 重启后未就绪，请检查 redis-server 日志"
+  log "Redis bind/port/requirepass 已配置"
+}
+
+ensure_redis() {
+  if ! command -v redis-server >/dev/null 2>&1; then
+    log "未检测到 Redis，开始安装 redis-server..."
+    install_pkgs redis-server
+  else
+    log "Redis 已安装，跳过"
+  fi
+
+  systemctl enable --now redis-server >/dev/null 2>&1 \
+    || systemctl enable --now redis >/dev/null 2>&1 \
+    || service redis-server start >/dev/null 2>&1 || true
+
+  local i
+  for i in $(seq 1 30); do
+    if redis-cli -p "${REDIS_PORT:-6379}" ping >/dev/null 2>&1 \
+      || redis-cli -p "${REDIS_PORT:-6379}" -a "$REDIS_PASSWORD" ping >/dev/null 2>&1; then
+      break
+    fi
+    sleep 2
+  done
+  if ! redis-cli -p "${REDIS_PORT:-6379}" ping >/dev/null 2>&1 \
+    && ! redis-cli -p "${REDIS_PORT:-6379}" -a "$REDIS_PASSWORD" ping >/dev/null 2>&1; then
+    die "Redis 未就绪，请执行: systemctl status redis-server"
+  fi
+
+  configure_redis
+}
+
 # ---------- 基础工具 ----------
 ensure_base_tools() {
   local missing=()
@@ -453,7 +526,7 @@ preflight_ports() {
   fi
   local conflicts=()
   local p
-  local ports=("$REDIS_PORT" "$WEB_PORT" 9999 4573 8091 5060 5038)
+  local ports=("$WEB_PORT" 9999 4573 8091 5060 5038)
   if maxkb_enabled; then
     ports+=("$MAXKB_PORT")
   fi
@@ -499,35 +572,23 @@ ensure_asterisk_image() {
 
 # ---------- 基础镜像 ----------
 pull_base_images() {
-  local need=0
-  docker image inspect redis:7-alpine >/dev/null 2>&1 || need=1
-  if maxkb_enabled; then
-    docker image inspect "$MAXKB_IMAGE" >/dev/null 2>&1 || need=1
-  fi
-  if [ "$need" -eq 0 ]; then
-    log "基础镜像已存在，跳过拉取"
+  if ! maxkb_enabled; then
+    log "无基础镜像需要拉取（MySQL/Redis 为宿主机安装）"
     return
   fi
-  local services=(redis)
-  local label="Redis"
-  if maxkb_enabled; then
-    services+=(maxkb)
-    label="Redis/MaxKB"
+  if docker image inspect "$MAXKB_IMAGE" >/dev/null 2>&1; then
+    log "MaxKB 镜像已存在，跳过拉取"
+    return
   fi
-  log "拉取基础镜像（${label}）..."
-  if ! compose pull "${services[@]}"; then
+  log "拉取 MaxKB 镜像..."
+  if ! compose pull maxkb; then
     if [ "$MIRROR_RETRY" -eq 0 ]; then
       MIRROR_RETRY=1
-      warn "基础镜像拉取失败，尝试配置镜像加速后重试..."
+      warn "MaxKB 镜像拉取失败，尝试配置镜像加速后重试..."
       configure_docker_mirror || true
-      if ! compose pull "${services[@]}"; then
-        die "基础镜像拉取失败，请检查网络，或在 deploy/.env 中配置 DOCKER_REGISTRY_MIRRORS"
-      fi
+      compose pull maxkb || die "MaxKB 镜像拉取失败，请检查网络，或在 deploy/.env 中将 MAXKB_IMAGE 改为可访问的镜像地址"
     else
-      if maxkb_enabled; then
-        die "基础镜像拉取失败，请检查网络；MaxKB 可在 deploy/.env 中将 MAXKB_IMAGE 改为可访问的镜像地址"
-      fi
-      die "基础镜像拉取失败，请检查网络，或在 deploy/.env 中配置 DOCKER_REGISTRY_MIRRORS"
+      die "MaxKB 镜像拉取失败，请检查网络，或在 deploy/.env 中将 MAXKB_IMAGE 改为可访问的镜像地址"
     fi
   fi
 }
@@ -652,6 +713,7 @@ main() {
   preflight_ports
 
   ensure_mysql
+  ensure_redis
 
   if ! maxkb_enabled; then
     if docker ps -a --format '{{.Names}}' | grep -q '^smartcall-maxkb$'; then
@@ -664,10 +726,6 @@ main() {
 
   ensure_asterisk_image
   build_app_images
-
-  log "启动 Redis..."
-  compose up -d redis
-  wait_container_healthy smartcall-redis 120
 
   init_database
 
@@ -690,6 +748,7 @@ print_summary() {
   echo "  后端：      http://${host_ip}:9999/"
   echo "  接口文档：  http://${host_ip}:9999/doc.html"
   echo "  MySQL：     宿主机 127.0.0.1:${MYSQL_PORT}（apt 安装）"
+  echo "  Redis：     宿主机 127.0.0.1:${REDIS_PORT}（apt 安装）"
   if maxkb_enabled; then
     echo "  MaxKB：     http://${host_ip}:${MAXKB_PORT}/"
   else
