@@ -3,14 +3,15 @@
 # SmartCall 一键部署脚本（Linux + Docker）
 #
 # 用法：
-#   sudo bash deploy/oneclick.sh            # 首次部署 / 复用已有容器
-#   sudo bash deploy/oneclick.sh --build    # 强制重新构建后端/前端镜像
+#   sudo bash deploy/oneclick.sh              # 首次部署 / 复用已有容器
+#   sudo bash deploy/oneclick.sh --build      # 强制重新构建后端/前端镜像
+#   sudo bash deploy/oneclick.sh --with-maxkb # 启用 MaxKB（默认不安装）
 #
 # 功能：
 #   1. 检测并安装缺失的 Docker / Docker Compose / curl / openssl（已安装跳过）
 #   2. 自动生成 deploy/.env（数据库/Redis 密码、SIP 外网地址等）
 #   3. 启动 MySQL、Redis，首次运行自动导入 SQL
-#   4. 启动 Asterisk、MaxKB、后端、前端，等待健康检查通过
+#   4. 启动 Asterisk、后端、前端；MaxKB 默认不安装，--with-maxkb 可选启用
 #
 # 说明：
 #   - 所有组件均运行在 Docker 中，宿主机只需要 Docker。
@@ -40,21 +41,25 @@ die()  { echo -e "${RED}[ERROR]${NC} $*" >&2; exit 1; }
 
 # ---------- 参数 ----------
 FORCE_BUILD=0
-case "${1:-}" in
-  "" ) ;;
-  -h|--help )
-    echo "用法: sudo bash deploy/oneclick.sh [--build]"
-    echo "  --build  强制重新构建后端/前端镜像"
-    exit 0
-    ;;
-  --build ) FORCE_BUILD=1 ;;
-  * ) die "未知参数: $1（使用 -h 查看帮助）" ;;
-esac
+WITH_MAXKB=0
+for arg in "$@"; do
+  case "$arg" in
+    -h|--help )
+      echo "用法: sudo bash deploy/oneclick.sh [--build] [--with-maxkb]"
+      echo "  --build       强制重新构建后端/前端镜像"
+      echo "  --with-maxkb  启用 MaxKB（默认不安装）"
+      exit 0
+      ;;
+    --build ) FORCE_BUILD=1 ;;
+    --with-maxkb ) WITH_MAXKB=1 ;;
+    * ) die "未知参数: $arg（使用 -h 查看帮助）" ;;
+  esac
+done
 
 # ---------- root ----------
 if [ "$(id -u)" -ne 0 ]; then
   if command -v sudo >/dev/null 2>&1; then
-    exec sudo -E bash "$SCRIPT_DIR/oneclick.sh" ${FORCE_BUILD:+--build}
+    exec sudo -E bash "$SCRIPT_DIR/oneclick.sh" ${FORCE_BUILD:+--build} ${WITH_MAXKB:+--with-maxkb}
   fi
   die "请使用 root 或 sudo 运行本脚本"
 fi
@@ -234,6 +239,16 @@ prepare_env() {
     set_env_value MAXKB_EXTERNAL_BASE_URL "http://${ip}:${port:-8080}/"
   fi
 
+  # MaxKB 可选：--with-maxkb 写入 Compose profile，默认不安装
+  if [ "$WITH_MAXKB" -eq 1 ]; then
+    local profiles
+    profiles="$(get_env_value COMPOSE_PROFILES)"
+    case ",${profiles}," in
+      *,maxkb,*) ;;
+      *) set_env_value COMPOSE_PROFILES "${profiles:+${profiles},}maxkb" ;;
+    esac
+  fi
+
   # 加载最终配置
   set -a
   # shellcheck disable=SC1090
@@ -248,6 +263,13 @@ prepare_env() {
   MYSQL_USER="${MYSQL_USER:-smartcall}"
   ASTERISK_IMAGE="${ASTERISK_IMAGE:-docker.qidiangk.com/smart/asterisk:22}"
   MAXKB_IMAGE="${MAXKB_IMAGE:-registry.fit2cloud.com/maxkb/maxkb:v2.10.5-lts}"
+}
+
+maxkb_enabled() {
+  case ",${COMPOSE_PROFILES:-}," in
+    *,maxkb,*) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 # ---------- 端口检查 ----------
@@ -269,7 +291,11 @@ preflight_ports() {
   fi
   local conflicts=()
   local p
-  for p in "$MYSQL_PORT" "$REDIS_PORT" "$MAXKB_PORT" "$WEB_PORT" 9999 4573 8091 5060 5038; do
+  local ports=("$MYSQL_PORT" "$REDIS_PORT" "$WEB_PORT" 9999 4573 8091 5060 5038)
+  if maxkb_enabled; then
+    ports+=("$MAXKB_PORT")
+  fi
+  for p in "${ports[@]}"; do
     if port_in_use "$p"; then
       conflicts+=("$p")
     fi
@@ -314,14 +340,25 @@ pull_base_images() {
   local need=0
   docker image inspect mysql:8.0 >/dev/null 2>&1 || need=1
   docker image inspect redis:7-alpine >/dev/null 2>&1 || need=1
-  docker image inspect "$MAXKB_IMAGE" >/dev/null 2>&1 || need=1
+  if maxkb_enabled; then
+    docker image inspect "$MAXKB_IMAGE" >/dev/null 2>&1 || need=1
+  fi
   if [ "$need" -eq 0 ]; then
     log "基础镜像已存在，跳过拉取"
     return
   fi
-  log "拉取基础镜像（MySQL/Redis/MaxKB）..."
-  if ! compose pull mysql redis maxkb; then
-    die "基础镜像拉取失败，请检查网络；MaxKB 可在 deploy/.env 中将 MAXKB_IMAGE 改为可访问的镜像地址"
+  local services=(mysql redis)
+  local label="MySQL/Redis"
+  if maxkb_enabled; then
+    services+=(maxkb)
+    label="MySQL/Redis/MaxKB"
+  fi
+  log "拉取基础镜像（${label}）..."
+  if ! compose pull "${services[@]}"; then
+    if maxkb_enabled; then
+      die "基础镜像拉取失败，请检查网络；MaxKB 可在 deploy/.env 中将 MAXKB_IMAGE 改为可访问的镜像地址"
+    fi
+    die "基础镜像拉取失败，请检查网络"
   fi
 }
 
@@ -441,6 +478,13 @@ main() {
   compose config -q || die "docker-compose.yml 配置校验失败"
   preflight_ports
 
+  if ! maxkb_enabled; then
+    if docker ps -a --format '{{.Names}}' | grep -q '^smartcall-maxkb$'; then
+      log "MaxKB 未启用，移除已有 MaxKB 容器（数据卷保留）"
+      docker rm -f smartcall-maxkb >/dev/null 2>&1 || true
+    fi
+  fi
+
   pull_base_images
 
   ensure_asterisk_image
@@ -471,7 +515,11 @@ print_summary() {
   echo "  前端：      http://${host_ip}:${WEB_PORT}/"
   echo "  后端：      http://${host_ip}:9999/"
   echo "  接口文档：  http://${host_ip}:9999/doc.html"
-  echo "  MaxKB：     http://${host_ip}:${MAXKB_PORT}/"
+  if maxkb_enabled; then
+    echo "  MaxKB：     http://${host_ip}:${MAXKB_PORT}/"
+  else
+    echo "  MaxKB：     未启用（启用：sudo bash deploy/oneclick.sh --with-maxkb）"
+  fi
   echo "  Asterisk：  SIP ${host_ip}:5060 / AMI 5038 / AGI 4573 / 媒体 8091"
   echo "------------------------------------------------------------"
   echo "  默认账号：  租户 000000，demo / 123456"

@@ -5,8 +5,11 @@
 ## 使用
 
 ```bash
-# 首次部署
+# 首次部署（默认不安装 MaxKB）
 sudo bash deploy/oneclick.sh
+
+# 需要启用 MaxKB
+sudo bash deploy/oneclick.sh --with-maxkb
 
 # 代码更新后强制重建后端/前端镜像
 sudo bash deploy/oneclick.sh --build
@@ -18,7 +21,7 @@ sudo bash deploy/oneclick.sh --build
 2. 生成 `deploy/.env`（数据库/Redis 密码、SIP 外网地址；已有文件不覆盖）；
 3. 拉取/构建镜像，启动 MySQL、Redis；
 4. 首次运行导入 `backend/sql` 下的建表与初始数据；
-5. 启动 Asterisk、MaxKB、后端、前端并等待健康检查；
+5. 启动 Asterisk、后端、前端并等待健康检查；MaxKB 默认不安装，`--with-maxkb` 时一并启动；
 6. 输出访问地址。
 
 ## 组件与端口
@@ -27,7 +30,7 @@ sudo bash deploy/oneclick.sh --build
 | --- | --- | --- |
 | MySQL | smartcall-mysql | 3306 |
 | Redis | smartcall-redis | 6379 |
-| MaxKB | smartcall-maxkb | 8080 |
+| MaxKB（可选） | smartcall-maxkb | 8080（仅 `--with-maxkb` 启用） |
 | Asterisk | smartcall-asterisk | 5060/udp、5038、10000-20000/udp（host 网络） |
 | 后端 | smartcall-backend | 9999、4573、8091 |
 | 前端 | smartcall-frontend | 8088 |
@@ -40,6 +43,8 @@ docker compose ps
 docker compose logs -f --tail=200 backend
 docker compose logs -f --tail=200 asterisk
 docker compose restart backend
+docker compose --profile maxkb up -d     # 手动启用 MaxKB
+docker compose --profile maxkb down      # 停止 MaxKB
 docker compose down            # 停止（保留数据卷）
 docker compose down -v         # 停止并删除数据卷（慎用）
 ```
@@ -47,7 +52,8 @@ docker compose down -v         # 停止并删除数据卷（慎用）
 ## 注意事项
 
 - 建议在 Linux 服务器上运行；WSL2 / Docker Desktop 的 host 网络可能无法被局域网 SIP 话机访问。
-- 宿主机只需要 Docker；MySQL/Redis/Asterisk/MaxKB 均运行在容器中，不依赖宿主机已安装的 MySQL/Redis。
+- 宿主机只需要 Docker；MySQL/Redis/Asterisk 均运行在容器中，MaxKB 可选（默认不安装）。
+- MaxKB 通过 Compose profile 控制：`--with-maxkb` 会把 `COMPOSE_PROFILES=maxkb` 写入 `deploy/.env`；如需关闭，把该变量清空后重新执行脚本（会移除 MaxKB 容器，数据卷保留）。
 - 如果宿主机已有 MySQL/Redis 占用 3306/6379，请停止旧服务，或修改 `deploy/.env` 中的 `MYSQL_PORT`/`REDIS_PORT`（后端与 Asterisk 会自动跟随）。
 - Asterisk 使用 host 网络，SIP/RTP 端口直接占用宿主机；如与现有 Asterisk 冲突，请先停止旧服务。
 - `EXTERNAL_ADDRESS` 默认自动检测宿主机 IP；公网云服务器请改成公网 IP，并放行 5060/udp、10000-20000/udp。

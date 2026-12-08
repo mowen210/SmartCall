@@ -48,6 +48,8 @@ services:
       - smartcall
 
   maxkb:
+    profiles:
+      - maxkb
     image: ${MAXKB_IMAGE:-registry.fit2cloud.com/maxkb/maxkb:v2.10.5-lts}
     container_name: smartcall-maxkb
     restart: unless-stopped

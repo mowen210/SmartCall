@@ -39,7 +39,11 @@ npm run build
 Linux 服务器可直接执行：
 
 ```bash
+# 默认不安装 MaxKB
 sudo bash deploy/oneclick.sh
+
+# 需要启用 MaxKB
+sudo bash deploy/oneclick.sh --with-maxkb
 ```
 
-脚本会自动检测并安装缺失的 Docker / Docker Compose（已安装跳过），并通过 Docker 部署 MySQL、Redis、Asterisk、MaxKB、后端和前端；已存在的容器、镜像和已初始化的数据库会自动跳过。详见 [deploy/README.md](./deploy/README.md)。
+脚本会自动检测并安装缺失的 Docker / Docker Compose（已安装跳过），并通过 Docker 部署 MySQL、Redis、Asterisk、后端和前端；MaxKB 默认不安装，`--with-maxkb` 可选启用。已存在的容器、镜像和已初始化的数据库会自动跳过。详见 [deploy/README.md](./deploy/README.md)。
