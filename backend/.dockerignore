@@ -1,0 +1,10 @@
+target/
+.idea/
+*.iml
+logs/
+*.log
+.git/
+
+# Asterisk 镜像构建产物/源码包体积大，后端镜像构建不需要
+script/app/asterisk/images/*.tar
+script/app/asterisk/images/asterisk-22.11.0.tar.gz

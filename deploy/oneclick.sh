@@ -1,0 +1,487 @@
+#!/usr/bin/env bash
+# ============================================================================
+# SmartCall 一键部署脚本（Linux + Docker）
+#
+# 用法：
+#   sudo bash deploy/oneclick.sh            # 首次部署 / 复用已有容器
+#   sudo bash deploy/oneclick.sh --build    # 强制重新构建后端/前端镜像
+#
+# 功能：
+#   1. 检测并安装缺失的 Docker / Docker Compose / curl / openssl（已安装跳过）
+#   2. 自动生成 deploy/.env（数据库/Redis 密码、SIP 外网地址等）
+#   3. 启动 MySQL、Redis，首次运行自动导入 SQL
+#   4. 启动 Asterisk、MaxKB、后端、前端，等待健康检查通过
+#
+# 说明：
+#   - 所有组件均运行在 Docker 中，宿主机只需要 Docker。
+#   - Asterisk 使用 host 网络，直接占用 5060/5038/10000-20000 端口。
+#   - 重复执行不会重复初始化数据库，也不会覆盖已有 deploy/.env。
+# ============================================================================
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+DEPLOY_DIR="$SCRIPT_DIR"
+ENV_FILE="$DEPLOY_DIR/.env"
+ENV_EXAMPLE="$DEPLOY_DIR/.env.example"
+COMPOSE_FILE="$DEPLOY_DIR/docker-compose.yml"
+BACKEND_DIR="$PROJECT_ROOT/backend"
+FRONTEND_DIR="$PROJECT_ROOT/frontend"
+
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+NC='\033[0m'
+
+log()  { echo -e "${GREEN}[INFO]${NC}  $*"; }
+warn() { echo -e "${YELLOW}[WARN]${NC}  $*"; }
+die()  { echo -e "${RED}[ERROR]${NC} $*" >&2; exit 1; }
+
+# ---------- 参数 ----------
+FORCE_BUILD=0
+case "${1:-}" in
+  "" ) ;;
+  -h|--help )
+    echo "用法: sudo bash deploy/oneclick.sh [--build]"
+    echo "  --build  强制重新构建后端/前端镜像"
+    exit 0
+    ;;
+  --build ) FORCE_BUILD=1 ;;
+  * ) die "未知参数: $1（使用 -h 查看帮助）" ;;
+esac
+
+# ---------- root ----------
+if [ "$(id -u)" -ne 0 ]; then
+  if command -v sudo >/dev/null 2>&1; then
+    exec sudo -E bash "$SCRIPT_DIR/oneclick.sh" ${FORCE_BUILD:+--build}
+  fi
+  die "请使用 root 或 sudo 运行本脚本"
+fi
+
+# ---------- 操作系统 ----------
+PKG=""
+detect_os() {
+  [ -f /etc/os-release ] || die "无法识别操作系统（缺少 /etc/os-release）"
+  # shellcheck disable=SC1091
+  . /etc/os-release
+  local id
+  id="$(echo "${ID:-}" | tr '[:upper:]' '[:lower:]')"
+  case "$id" in
+    ubuntu|debian|linuxmint|pop|deepin|uos) PKG="apt" ;;
+    rocky|almalinux|centos|rhel|fedora|opencloudos|anolis|openeuler|kylin|amzn|ol) PKG="dnf" ;;
+    *) die "不支持的操作系统：${ID:-unknown}，请手动安装 Docker 后重试" ;;
+  esac
+}
+detect_os
+
+# ---------- 包管理 ----------
+install_pkgs() {
+  local pkgs=("$@")
+  [ ${#pkgs[@]} -eq 0 ] && return 0
+  if [ "$PKG" = "apt" ]; then
+    apt-get update -y
+    DEBIAN_FRONTEND=noninteractive apt-get install -y "${pkgs[@]}"
+  else
+    if command -v dnf >/dev/null 2>&1; then
+      dnf install -y "${pkgs[@]}"
+    else
+      yum install -y "${pkgs[@]}"
+    fi
+  fi
+}
+
+# ---------- Docker / Compose ----------
+ensure_docker() {
+  if ! command -v docker >/dev/null 2>&1; then
+    log "未检测到 Docker，开始安装..."
+    case "$PKG" in
+      apt)
+        install_pkgs ca-certificates curl gnupg
+        if ! DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io docker-compose-v2; then
+          warn "发行版 Docker 包安装失败，改用官方脚本"
+          curl -fsSL https://get.docker.com -o /tmp/get-docker.sh
+          sh /tmp/get-docker.sh
+        fi
+        ;;
+      dnf)
+        if ! dnf install -y docker docker-compose-plugin; then
+          warn "发行版 Docker 包安装失败，改用官方脚本"
+          curl -fsSL https://get.docker.com -o /tmp/get-docker.sh
+          sh /tmp/get-docker.sh
+        fi
+        ;;
+    esac
+  else
+    log "Docker 已安装，跳过"
+  fi
+
+  command -v docker >/dev/null 2>&1 || die "Docker 安装失败"
+  systemctl enable --now docker >/dev/null 2>&1 || service docker start >/dev/null 2>&1 || true
+  local i
+  for i in $(seq 1 30); do
+    if docker info >/dev/null 2>&1; then
+      break
+    fi
+    sleep 2
+  done
+  docker info >/dev/null 2>&1 || die "Docker 服务未就绪，请执行: systemctl status docker"
+
+  if ! docker compose version >/dev/null 2>&1; then
+    log "未检测到 Docker Compose v2，开始安装..."
+    case "$PKG" in
+      apt) install_pkgs docker-compose-v2 || true ;;
+      dnf) install_pkgs docker-compose-plugin || true ;;
+    esac
+    if ! docker compose version >/dev/null 2>&1; then
+      warn "安装独立 Docker Compose 二进制..."
+      local arch
+      arch="$(uname -m)"
+      curl -L "https://github.com/docker/compose/releases/latest/download/docker-compose-linux-${arch}" \
+        -o /usr/local/bin/docker-compose
+      chmod +x /usr/local/bin/docker-compose
+    fi
+  fi
+  if ! docker compose version >/dev/null 2>&1 && ! command -v docker-compose >/dev/null 2>&1; then
+    die "Docker Compose 安装失败"
+  fi
+  log "Docker 与 Docker Compose 已就绪"
+}
+
+compose() {
+  if docker compose version >/dev/null 2>&1; then
+    docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" "$@"
+  else
+    docker-compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" "$@"
+  fi
+}
+
+# ---------- 基础工具 ----------
+ensure_base_tools() {
+  local missing=()
+  command -v curl >/dev/null 2>&1 || missing+=(curl)
+  command -v openssl >/dev/null 2>&1 || missing+=(openssl)
+  if [ ${#missing[@]} -gt 0 ]; then
+    log "安装基础工具: ${missing[*]}"
+    install_pkgs "${missing[@]}"
+  else
+    log "基础工具已安装，跳过"
+  fi
+}
+
+random_hex() {
+  if command -v openssl >/dev/null 2>&1; then
+    openssl rand -hex 16
+  else
+    head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n'
+  fi
+}
+
+detect_host_ip() {
+  local ip=""
+  if command -v hostname >/dev/null 2>&1; then
+    ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
+  fi
+  if [ -z "$ip" ] && command -v ip >/dev/null 2>&1; then
+    ip="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") {print $(i+1); exit}}')"
+  fi
+  echo "${ip:-127.0.0.1}"
+}
+
+set_env_value() {
+  local key=$1 value=$2
+  if grep -q "^${key}=" "$ENV_FILE"; then
+    sed -i "s|^${key}=.*|${key}=${value}|" "$ENV_FILE"
+  else
+    echo "${key}=${value}" >> "$ENV_FILE"
+  fi
+}
+
+get_env_value() {
+  grep "^$1=" "$ENV_FILE" | head -n1 | cut -d= -f2- | tr -d '\r'
+}
+
+prepare_env() {
+  [ -f "$ENV_FILE" ] || cp "$ENV_EXAMPLE" "$ENV_FILE"
+  # 兼容从 Windows 复制过来的 CRLF 配置，避免值中带 \r
+  sed -i 's/\r$//' "$ENV_FILE"
+
+  # 生成缺失的密码
+  if [ -z "$(get_env_value MYSQL_ROOT_PASSWORD)" ]; then
+    set_env_value MYSQL_ROOT_PASSWORD "$(random_hex)"
+  fi
+  if [ -z "$(get_env_value MYSQL_PASSWORD)" ]; then
+    set_env_value MYSQL_PASSWORD "$(random_hex)"
+  fi
+  if [ -z "$(get_env_value REDIS_PASSWORD)" ]; then
+    set_env_value REDIS_PASSWORD "$(random_hex)"
+  fi
+  if [ -z "$(get_env_value ASTERISK_AMI_PASSWORD)" ]; then
+    set_env_value ASTERISK_AMI_PASSWORD "a1b2c3"
+  fi
+
+  # 自动检测 SIP 外网地址
+  if [ -z "$(get_env_value EXTERNAL_ADDRESS)" ]; then
+    set_env_value EXTERNAL_ADDRESS "$(detect_host_ip)"
+  fi
+
+  # MaxKB 外网地址
+  if [ -z "$(get_env_value MAXKB_EXTERNAL_BASE_URL)" ]; then
+    local ip
+    ip="$(get_env_value EXTERNAL_ADDRESS)"
+    local port
+    port="$(get_env_value MAXKB_PORT)"
+    set_env_value MAXKB_EXTERNAL_BASE_URL "http://${ip}:${port:-8080}/"
+  fi
+
+  # 加载最终配置
+  set -a
+  # shellcheck disable=SC1090
+  . "$ENV_FILE"
+  set +a
+
+  MYSQL_PORT="${MYSQL_PORT:-3306}"
+  REDIS_PORT="${REDIS_PORT:-6379}"
+  MAXKB_PORT="${MAXKB_PORT:-8080}"
+  WEB_PORT="${WEB_PORT:-8088}"
+  MYSQL_DATABASE="${MYSQL_DATABASE:-smartaster}"
+  MYSQL_USER="${MYSQL_USER:-smartcall}"
+  ASTERISK_IMAGE="${ASTERISK_IMAGE:-docker.qidiangk.com/smart/asterisk:22}"
+  MAXKB_IMAGE="${MAXKB_IMAGE:-registry.fit2cloud.com/maxkb/maxkb:v2.10.5-lts}"
+}
+
+# ---------- 端口检查 ----------
+port_in_use() {
+  local port=$1
+  if command -v ss >/dev/null 2>&1; then
+    ss -ltn 2>/dev/null | awk '{print $4}' | grep -qE "[:.]${port}$"
+  elif command -v netstat >/dev/null 2>&1; then
+    netstat -ltn 2>/dev/null | awk '{print $4}' | grep -qE "[:.]${port}$"
+  else
+    return 1
+  fi
+}
+
+preflight_ports() {
+  if docker ps --format '{{.Names}}' | grep -q '^smartcall-'; then
+    log "检测到已有 SmartCall 容器，跳过端口占用检查"
+    return
+  fi
+  local conflicts=()
+  local p
+  for p in "$MYSQL_PORT" "$REDIS_PORT" "$MAXKB_PORT" "$WEB_PORT" 9999 4573 8091 5060 5038; do
+    if port_in_use "$p"; then
+      conflicts+=("$p")
+    fi
+  done
+  if [ ${#conflicts[@]} -gt 0 ]; then
+    warn "以下端口已被占用：${conflicts[*]}"
+    warn "请修改 deploy/.env 中的端口，或停止占用程序后重试"
+    die "端口冲突，部署中止"
+  fi
+  log "端口检查通过"
+}
+
+# ---------- Asterisk 镜像 ----------
+build_asterisk_image() {
+  local image_dir="$BACKEND_DIR/script/app/asterisk/images"
+  local tarball="$image_dir/asterisk-22.11.0.tar.gz"
+  if [ ! -f "$tarball" ]; then
+    log "下载 Asterisk 源码包（用于编译 G.729 模块）..."
+    curl -fL --retry 3 --connect-timeout 20 \
+      "https://downloads.asterisk.org/pub/telephony/asterisk/asterisk-22.11.0.tar.gz" \
+      -o "$tarball" || die "下载失败，请手动下载并放置到: $tarball"
+  fi
+  log "本地构建 Asterisk 镜像（编译较慢，请耐心等待）..."
+  docker build -t "$ASTERISK_IMAGE" "$image_dir"
+}
+
+ensure_asterisk_image() {
+  if docker image inspect "$ASTERISK_IMAGE" >/dev/null 2>&1; then
+    log "Asterisk 镜像已存在，跳过: $ASTERISK_IMAGE"
+    return
+  fi
+  log "拉取 Asterisk 镜像: $ASTERISK_IMAGE"
+  if docker pull "$ASTERISK_IMAGE"; then
+    return
+  fi
+  warn "预构建 Asterisk 镜像拉取失败，尝试本地构建..."
+  build_asterisk_image
+}
+
+# ---------- 基础镜像 ----------
+pull_base_images() {
+  local need=0
+  docker image inspect mysql:8.0 >/dev/null 2>&1 || need=1
+  docker image inspect redis:7-alpine >/dev/null 2>&1 || need=1
+  docker image inspect "$MAXKB_IMAGE" >/dev/null 2>&1 || need=1
+  if [ "$need" -eq 0 ]; then
+    log "基础镜像已存在，跳过拉取"
+    return
+  fi
+  log "拉取基础镜像（MySQL/Redis/MaxKB）..."
+  if ! compose pull mysql redis maxkb; then
+    die "基础镜像拉取失败，请检查网络；MaxKB 可在 deploy/.env 中将 MAXKB_IMAGE 改为可访问的镜像地址"
+  fi
+}
+
+# ---------- 应用镜像 ----------
+build_app_images() {
+  local need=0
+  if [ "$FORCE_BUILD" -eq 1 ]; then
+    need=1
+  fi
+  if ! docker image inspect smartcall/backend:latest >/dev/null 2>&1; then
+    need=1
+  fi
+  if ! docker image inspect smartcall/frontend:latest >/dev/null 2>&1; then
+    need=1
+  fi
+  if [ "$need" -eq 0 ]; then
+    log "后端/前端镜像已存在，跳过构建（代码更新请加 --build）"
+    return
+  fi
+  log "构建后端镜像（首次需下载 Maven 依赖，耗时较长）..."
+  compose build backend
+  log "构建前端镜像..."
+  compose build frontend
+}
+
+# ---------- 等待 ----------
+wait_container_healthy() {
+  local container=$1 timeout=${2:-180}
+  local elapsed=0
+  while [ "$elapsed" -lt "$timeout" ]; do
+    local running status
+    running="$(docker inspect -f '{{.State.Running}}' "$container" 2>/dev/null || echo false)"
+    if [ "$running" != "true" ]; then
+      docker logs --tail 80 "$container" 2>/dev/null || true
+      die "$container 已退出，请查看上方日志"
+    fi
+    status="$(docker inspect -f '{{.State.Health.Status}}' "$container" 2>/dev/null || echo missing)"
+    if [ "$status" = "healthy" ]; then
+      log "$container 已健康"
+      return 0
+    fi
+    if [ "$status" = "unhealthy" ]; then
+      docker logs --tail 80 "$container" 2>/dev/null || true
+      die "$container 健康检查失败"
+    fi
+    sleep 5
+    elapsed=$((elapsed + 5))
+  done
+  docker logs --tail 80 "$container" 2>/dev/null || true
+  die "$container 在 ${timeout}s 内未健康"
+}
+
+wait_http() {
+  local url=$1 name=$2 timeout=${3:-120}
+  local elapsed=0
+  while [ "$elapsed" -lt "$timeout" ]; do
+    if curl -fsS "$url" >/dev/null 2>&1; then
+      log "$name 已就绪: $url"
+      return 0
+    fi
+    sleep 3
+    elapsed=$((elapsed + 3))
+  done
+  die "$name 在 ${timeout}s 内未就绪: $url"
+}
+
+# ---------- 数据库 ----------
+init_database() {
+  local marker
+  marker="$(docker exec smartcall-mysql mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -N -e \
+    "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='${MYSQL_DATABASE}' AND table_name='deploy_meta';" \
+    2>/dev/null || echo 0)"
+  if [ "${marker:-0}" -gt 0 ]; then
+    log "数据库已初始化，跳过 SQL 导入"
+    return
+  fi
+
+  log "初始化数据库..."
+  docker exec -i smartcall-mysql mysql -uroot -p"$MYSQL_ROOT_PASSWORD" <<SQL
+CREATE DATABASE IF NOT EXISTS \`smartaster_asterisk\`
+  DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;
+GRANT ALL PRIVILEGES ON \`smartaster_asterisk\`.* TO '${MYSQL_USER}'@'%';
+FLUSH PRIVILEGES;
+SQL
+
+  log "导入核心表..."
+  docker exec -i smartcall-mysql mysql -uroot -p"$MYSQL_ROOT_PASSWORD" "$MYSQL_DATABASE" \
+    < "$BACKEND_DIR/sql/mysql_create_core.sql"
+
+  log "导入业务数据..."
+  docker exec -i smartcall-mysql mysql -uroot -p"$MYSQL_ROOT_PASSWORD" "$MYSQL_DATABASE" \
+    < "$BACKEND_DIR/sql/mysql_smartaster.sql"
+
+  log "导入 Asterisk 配置表..."
+  docker exec -i smartcall-mysql mysql -uroot -p"$MYSQL_ROOT_PASSWORD" smartaster_asterisk \
+    < "$BACKEND_DIR/sql/mysql_asterisk.sql"
+
+  docker exec -i smartcall-mysql mysql -uroot -p"$MYSQL_ROOT_PASSWORD" "$MYSQL_DATABASE" <<SQL
+CREATE TABLE IF NOT EXISTS \`deploy_meta\` (
+  \`k\` varchar(50) NOT NULL,
+  \`v\` varchar(100) DEFAULT NULL,
+  PRIMARY KEY (\`k\`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+INSERT IGNORE INTO \`deploy_meta\` (\`k\`, \`v\`) VALUES ('initialized', '1');
+SQL
+  log "数据库初始化完成"
+}
+
+# ---------- 主流程 ----------
+main() {
+  log "SmartCall 一键部署开始"
+  log "项目目录: $PROJECT_ROOT"
+
+  ensure_base_tools
+  ensure_docker
+  prepare_env
+  compose config -q || die "docker-compose.yml 配置校验失败"
+  preflight_ports
+
+  pull_base_images
+
+  ensure_asterisk_image
+  build_app_images
+
+  log "启动 MySQL 与 Redis..."
+  compose up -d mysql redis
+  wait_container_healthy smartcall-mysql 300
+  wait_container_healthy smartcall-redis 120
+
+  init_database
+
+  log "启动全部服务..."
+  compose up -d
+  wait_container_healthy smartcall-backend 300
+  wait_http "http://127.0.0.1:${WEB_PORT}/healthz" "前端" 120
+
+  print_summary
+}
+
+print_summary() {
+  local host_ip
+  host_ip="$(get_env_value EXTERNAL_ADDRESS)"
+  echo
+  echo "============================================================"
+  log "SmartCall 一键部署完成"
+  echo "------------------------------------------------------------"
+  echo "  前端：      http://${host_ip}:${WEB_PORT}/"
+  echo "  后端：      http://${host_ip}:9999/"
+  echo "  接口文档：  http://${host_ip}:9999/doc.html"
+  echo "  MaxKB：     http://${host_ip}:${MAXKB_PORT}/"
+  echo "  Asterisk：  SIP ${host_ip}:5060 / AMI 5038 / AGI 4573 / 媒体 8091"
+  echo "------------------------------------------------------------"
+  echo "  默认账号：  租户 000000，demo / 123456"
+  echo "  配置文件：  $ENV_FILE"
+  echo "  查看日志：  docker logs -f smartcall-backend"
+  echo "             docker logs -f smartcall-asterisk"
+  echo "============================================================"
+  echo
+  warn "请尽快修改默认密码，并在 $ENV_FILE 中配置 DASHSCOPE_API_KEY / DEEPSEEK_API_KEY"
+  warn "首次使用请在坐席配置页让坐席「下线→上线」，同步 Asterisk 队列成员"
+}
+
+main "$@"

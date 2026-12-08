@@ -5,6 +5,7 @@
 
 - `backend/`：Java / Spring Boot 多模块后端源码（`pom.xml`、`smart-*` 模块、`sql`、部署脚本与配置）。
 - `frontend/`：Vue 3 + Vite 前端源码（`src`、`public`、`deploy`、构建配置）。
+- `deploy/`：一键部署脚本与 Docker 编排（MySQL、Redis、Asterisk、MaxKB、后端、前端）。
 
 ## 构建后端
 
@@ -32,3 +33,13 @@ npm run build
 ## 部署与调试
 
 完整的部署与调试说明见 [DEPLOY-DEBUG.md](./DEPLOY-DEBUG.md)，涵盖环境准备、数据库初始化、后端构建、单体/微服务部署、Asterisk 与前端部署、配置参考、调试手段和常见问题排查。前端细节另见 [frontend/DEPLOYMENT.md](./frontend/DEPLOYMENT.md)。
+
+## 一键部署
+
+Linux 服务器可直接执行：
+
+```bash
+sudo bash deploy/oneclick.sh
+```
+
+脚本会自动检测并安装缺失的 Docker / Docker Compose（已安装跳过），并通过 Docker 部署 MySQL、Redis、Asterisk、MaxKB、后端和前端；已存在的容器、镜像和已初始化的数据库会自动跳过。详见 [deploy/README.md](./deploy/README.md)。

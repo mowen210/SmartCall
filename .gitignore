@@ -13,6 +13,11 @@ logs/
 # Local env
 .env.local
 .env.*.local
+deploy/.env
+
+# 一键部署下载的 Asterisk 源码包/离线镜像（体积大，按需下载）
+backend/script/app/asterisk/images/asterisk-22.11.0.tar.gz
+backend/script/app/asterisk/images/*.tar
 
 # OS
 .DS_Store

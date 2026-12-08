@@ -236,6 +236,28 @@ docker-compose up -d
 - 后端日志中 Asterisk AMI 连接成功、无 `Connection refused`；
 - 呼入/外呼测试通话正常。
 
+### 5.4 一键部署（Docker，推荐新服务器）
+
+`deploy/oneclick.sh` 会在 Linux 服务器上自动检测并安装缺失的 Docker / Docker Compose / curl / openssl（已安装跳过），然后通过 Docker 启动 MySQL、Redis、Asterisk、MaxKB、后端和前端；已存在的容器、镜像和已初始化的数据库会自动跳过。详细说明见 `deploy/README.md`。
+
+```bash
+# 首次部署
+sudo bash deploy/oneclick.sh
+
+# 代码更新后强制重建后端/前端镜像
+sudo bash deploy/oneclick.sh --build
+```
+
+说明：
+
+- 宿主机只需要 Docker；脚本会自动安装缺失的 Docker/Compose/curl/openssl。
+- 配置文件为 `deploy/.env`，首次由 `deploy/.env.example` 生成；数据库/Redis 密码自动生成，重复执行不会覆盖。
+- Asterisk 使用 host 网络，占用 `5060`、`5038`、`10000-20000/udp`；端口冲突时请先停止占用程序或修改 `.env`。
+- 预构建 Asterisk 镜像拉取失败时，脚本会下载 `asterisk-22.11.0.tar.gz` 并本地构建（编译较慢）。
+- 部署完成后访问 `http://服务器IP:8088/`，默认租户 `000000`，账号 `demo` / `123456`。
+- 部署后请修改默认密码，并在 `deploy/.env` 中配置 `DASHSCOPE_API_KEY` / `DEEPSEEK_API_KEY`。
+- 让坐席在页面「下线 → 上线」一次，同步 Asterisk 队列成员。
+
 ---
 
 ## 6. 微服务模式部署

@@ -1,0 +1,185 @@
+# SmartCall 一键部署编排（Linux + Docker）
+# 由 deploy/oneclick.sh 调用；变量来自 deploy/.env
+# 说明：Asterisk 使用 host 网络以直接使用 RTP 10000-20000 端口，
+#       后端通过 host.docker.internal 访问宿主机上的 Asterisk AMI。
+
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: smartcall-mysql
+    restart: unless-stopped
+    command: >
+      --default-authentication-plugin=mysql_native_password
+      --character-set-server=utf8mb4
+      --collation-server=utf8mb4_general_ci
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-smartaster}
+      MYSQL_USER: ${MYSQL_USER:-smartcall}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      TZ: Asia/Shanghai
+    ports:
+      - "${MYSQL_PORT:-3306}:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-p${MYSQL_ROOT_PASSWORD}"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+    networks:
+      - smartcall
+
+  redis:
+    image: redis:7-alpine
+    container_name: smartcall-redis
+    restart: unless-stopped
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD}", "--appendonly", "yes"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a ${REDIS_PASSWORD} ping | grep PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+    networks:
+      - smartcall
+
+  maxkb:
+    image: ${MAXKB_IMAGE:-registry.fit2cloud.com/maxkb/maxkb:v2.10.5-lts}
+    container_name: smartcall-maxkb
+    restart: unless-stopped
+    ports:
+      - "${MAXKB_PORT:-8080}:8080"
+    volumes:
+      - maxkb_data:/opt/maxkb
+    environment:
+      TZ: Asia/Shanghai
+    networks:
+      - smartcall
+
+  asterisk:
+    image: ${ASTERISK_IMAGE:-docker.qidiangk.com/smart/asterisk:22}
+    container_name: smartcall-asterisk
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      TZ: Asia/Shanghai
+      DB_HOST: 127.0.0.1
+      DB_PORT: ${MYSQL_PORT:-3306}
+      DB_USERNAME: ${MYSQL_USER:-smartcall}
+      DB_PASSWORD: ${MYSQL_PASSWORD}
+      DB_DATABASE: smartaster_asterisk
+      EXTERNAL_ADDRESS: ${EXTERNAL_ADDRESS}
+      AGI_HOST: 127.0.0.1:4573
+    volumes:
+      - asterisk_log:/var/log/asterisk
+      - asterisk_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "/usr/sbin/asterisk -rx 'core show version' >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+  backend:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    image: smartcall/backend:latest
+    container_name: smartcall-backend
+    restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      TZ: Asia/Shanghai
+      DB_MASTER_ADDRESS: mysql:3306
+      DB_MASTER_NAME: ${MYSQL_DATABASE:-smartaster}
+      DB_MASTER_USERNAME: ${MYSQL_USER:-smartcall}
+      DB_MASTER_PASSWORD: ${MYSQL_PASSWORD}
+      DB_ASTERISK_ADDRESS: mysql:3306
+      DB_ASTERISK_NAME: smartaster_asterisk
+      DB_ASTERISK_USERNAME: ${MYSQL_USER:-smartcall}
+      DB_ASTERISK_PASSWORD: ${MYSQL_PASSWORD}
+      REDIS_HOST: redis
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      ASTERISK_AMI_HOST: host.docker.internal
+      ASTERISK_AMI_PORT: "5038"
+      ASTERISK_AMI_USERNAME: admin
+      ASTERISK_AMI_PASSWORD: ${ASTERISK_AMI_PASSWORD:-a1b2c3}
+      ASTERISK_MEDIA_STREAM_HOST: 127.0.0.1
+      ASTERISK_MEDIA_STREAM_PORT: "8091"
+      ASTERISK_AGI_PORT: "4573"
+      MAXKB_BASE_URL: http://maxkb:8080/
+      MAXKB_USERNAME: ${MAXKB_USERNAME:-admin}
+      MAXKB_PASSWORD: ${MAXKB_PASSWORD:-MaxKB@123...}
+      MAXKB_EXTERNAL_BASE_URL: ${MAXKB_EXTERNAL_BASE_URL:-http://127.0.0.1:8080/}
+      DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      JPOWER_AI_PRIMARY: ${JPOWER_AI_PRIMARY:-dashscope}
+      IVR_ALI_KEY_ID: ${IVR_ALI_KEY_ID:-}
+      IVR_ALI_KEY_SECRET: ${IVR_ALI_KEY_SECRET:-}
+      IVR_ALI_APP_KEY: ${IVR_ALI_APP_KEY:-}
+      IVR_DIANXIN_APP_ID: ${IVR_DIANXIN_APP_ID:-}
+      IVR_DIANXIN_APP_KEY: ${IVR_DIANXIN_APP_KEY:-}
+      JPOWER_FILE_SERVER_PATH: /data/file/
+      JPOWER_FILE_SERVER_DOMAIN: ${JPOWER_FILE_SERVER_DOMAIN:-}
+    ports:
+      - "9999:9999"
+      - "4573:4573"
+      - "8091:8091"
+    volumes:
+      - backend_data:/data
+      - backend_logs:/app/logs
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      asterisk:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9999/actuator/health | grep -q '\"status\":\"UP\"'"]
+      interval: 15s
+      timeout: 10s
+      retries: 40
+      start_period: 60s
+    networks:
+      - smartcall
+
+  frontend:
+    build:
+      context: ../frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_BASE: ${VITE_BASE:-/}
+    image: smartcall/frontend:latest
+    container_name: smartcall-frontend
+    restart: unless-stopped
+    environment:
+      API_UPSTREAM: http://backend:9999
+    ports:
+      - "${WEB_PORT:-8088}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - smartcall
+
+networks:
+  smartcall:
+    driver: bridge
+
+volumes:
+  mysql_data:
+  redis_data:
+  maxkb_data:
+  asterisk_log:
+  asterisk_data:
+  backend_data:
+  backend_logs:
