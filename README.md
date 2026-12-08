@@ -1,5 +1,4 @@
-# SmartCall 3.2.4 源码
-
+# SmartCall 3.2.4 
 本目录保存 SmartCall 3.2.4 的可编译源码，分为后端和前端两部分。
 
 ## 目录
