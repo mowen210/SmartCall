@@ -22,3 +22,5 @@ backend/script/app/asterisk/images/*.tar
 # OS
 .DS_Store
 Thumbs.db
+
+backend/smart-boot-exec.jar
