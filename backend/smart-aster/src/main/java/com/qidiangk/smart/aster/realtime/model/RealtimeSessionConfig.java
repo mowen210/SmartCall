@@ -57,6 +57,9 @@ public class RealtimeSessionConfig {
     /** 系统提示词 */
     private String instructions;
 
+    /** MaxKB 知识库 ID（绑定后实时通话可通过 search_knowledge_base 工具检索该库） */
+    private String kbId;
+
     /**
      * 开场语（渲染后的最终文本，为空则由模型基于提示词主动开场）
      * <br/>
@@ -121,9 +124,17 @@ public class RealtimeSessionConfig {
                 .setSilenceDurationMs(agent.getSilenceDurationMs())
                 .setIdleTimeoutMs(agent.getIdleTimeoutMs())
                 .setIdleHangupCount(agent.getIdleHangupCount())
-                .setIdleHangupText(StringSubstitutor.replace(agent.getIdleHangupText(), dynamicVars));
+                .setIdleHangupText(StringSubstitutor.replace(agent.getIdleHangupText(), dynamicVars))
+                .setKbId(Fc.toStr(agent.getKbId()).trim());
         if (Fc.notNull(agent.getModelParams())) {
             config.setModelParams(agent.getModelParams());
+        }
+        // 绑定了知识库的智能体：追加知识库使用规则，强制业务问题先检索再回答。
+        // 仅靠提示词约束无法保证模型调用工具，这里在装配期直接写入会话指令。
+        if (Fc.isNotBlank(config.getKbId())) {
+            config.setInstructions(Fc.toStr(config.getInstructions())
+                    + "\n\n【知识库使用规则】当客户提出业务、政策、办理流程、投诉等业务问题时，必须先调用 search_knowledge_base 工具检索绑定知识库，再严格依据工具返回的内容回答；"
+                    + "检索未命中时才允许使用兜底话术。禁止跳过工具、凭模型自身知识回答业务问题。寒暄、彩铃、转人工等非业务诉求无需调用工具。");
         }
         return config;
     }

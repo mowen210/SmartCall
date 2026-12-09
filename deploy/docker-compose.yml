@@ -48,6 +48,8 @@ services:
     build:
       context: ../backend
       dockerfile: Dockerfile
+      args:
+        BACKEND_RUNTIME_IMAGE: ${BACKEND_RUNTIME_IMAGE:-eclipse-temurin:17-jre}
     image: smartcall/backend:latest
     container_name: smartcall-backend
     restart: unless-stopped
@@ -73,10 +75,12 @@ services:
       ASTERISK_MEDIA_STREAM_HOST: 127.0.0.1
       ASTERISK_MEDIA_STREAM_PORT: "8091"
       ASTERISK_AGI_PORT: "4573"
-      MAXKB_BASE_URL: http://maxkb:8080/
+      MAXKB_BASE_URL: ${MAXKB_BASE_URL:-http://maxkb:8080/}
       MAXKB_USERNAME: ${MAXKB_USERNAME:-admin}
       MAXKB_PASSWORD: ${MAXKB_PASSWORD:-MaxKB@123...}
       MAXKB_EXTERNAL_BASE_URL: ${MAXKB_EXTERNAL_BASE_URL:-http://127.0.0.1:8080/}
+      TRANSFER_ASR_ENABLED: ${TRANSFER_ASR_ENABLED:-true}
+      TRANSFER_ASR_MODEL: ${TRANSFER_ASR_MODEL:-}
       DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
       JPOWER_AI_PRIMARY: ${JPOWER_AI_PRIMARY:-dashscope}
@@ -112,6 +116,8 @@ services:
       dockerfile: Dockerfile
       args:
         VITE_BASE: ${VITE_BASE:-/}
+        NODE_IMAGE: ${NODE_IMAGE:-node:22-alpine}
+        NGINX_IMAGE: ${NGINX_IMAGE:-nginx:1.27-alpine}
     image: smartcall/frontend:latest
     container_name: smartcall-frontend
     restart: unless-stopped

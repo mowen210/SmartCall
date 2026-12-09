@@ -27,7 +27,7 @@ public record TransferOutcome(Status status, String queueStatus, String agent,
 
     /** 转人工结果分类 */
     public enum Status {
-        /** 坐席已接听，通话结束后 {@code Queue()} 返回调用方（选项 c 生效） */
+        /** 坐席已接听，人工通话结束后由系统挂断整通电话（不再回切 AI） */
         ANSWERED,
         /** 坐席未接听：无空闲坐席/振铃超时/排队超时/呼叫者放弃 */
         UNANSWERED,
@@ -37,9 +37,9 @@ public record TransferOutcome(Status status, String queueStatus, String agent,
         FAILED
     }
 
-    /** 是否可回切 AI 客服继续服务（仅通道仍存活且结果可判定） */
+    /** 是否可回切 AI 客服继续服务（仅“未接通”需要回切；已接通由调用方直接挂断） */
     public boolean resumable() {
-        return status == Status.ANSWERED || status == Status.UNANSWERED;
+        return status == Status.UNANSWERED;
     }
 
     /** 坐席是否曾接听（决定回切话术走承接还是致歉） */

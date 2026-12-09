@@ -15,6 +15,7 @@ import top.jpower.core.util.utils.Fc;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -143,12 +144,17 @@ public class SkillRegistry {
         return new Bundle(mergedInterceptors, mergedHandlers);
     }
 
-    /** 聚合处理器列表的工具定义（过滤不对外暴露工具的实现，返回 null 者跳过） */
+    /** 聚合处理器列表的工具定义（按工具名去重，后加入的会话级技能覆盖全局同名工具；返回 null 者跳过） */
     public static List<Map<String, Object>> toolDefinitions(List<FunctionCallHandler> handlers) {
-        return handlers.stream()
-                .map(FunctionCallHandler::toolDefinition)
-                .filter(Objects::nonNull)
-                .toList();
+        Map<String, Map<String, Object>> byName = new LinkedHashMap<>();
+        for (FunctionCallHandler handler : handlers) {
+            Map<String, Object> definition = handler.toolDefinition();
+            if (definition == null || definition.get("name") == null) {
+                continue;
+            }
+            byName.put(String.valueOf(definition.get("name")), definition);
+        }
+        return new ArrayList<>(byName.values());
     }
 
     /**

@@ -401,6 +401,27 @@ ivr:
       use-vad: false
       vad-onset: 0.5
 
+# 转人工人工段录音转写：坐席接听后系统在通话结束时切出人工段音频，异步调用 ASR，
+# 结果按句写入 call_info_detail（类型 3），前端通话记录/工单的“对话转写”以“人”气泡展示。
+smartcall:
+  transfer-asr:
+    enabled: ${TRANSFER_ASR_ENABLED:true}
+    # 留空复用 ivr.dashscope.asr-option.model（默认 qwen3-asr-flash-realtime）
+    model: ${TRANSFER_ASR_MODEL:}
+    language: zh
+    # 音频送速倍率，1=实时；过大会影响服务端 VAD 断句
+    feed-speed: 3.0
+    # 单次送识别的音频上限（秒），超出只取尾部
+    max-seconds: 180
+    # 人工段尾部补偿（秒），弥补坐席通话时长的计量误差
+    tail-margin-seconds: 3
+    # 无法获取坐席通话时长时的默认切片长度（秒）
+    fallback-seconds: 60
+    max-end-silence: 800
+    drain-timeout-seconds: 20
+    # 双轨方向交换：若现场发现“客户/坐席”标签互换（r/t 方向语义不同），改为 true 无需发版
+    swap-tracks: false
+
 retrofit:
   global-converter-factories:
     - com.qidiangk.smart.maxkb.config.retrofit.BodyCodeConverterFactory

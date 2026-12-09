@@ -10,11 +10,12 @@
 # 功能：
 #   1. 检测并安装缺失的 Docker / Docker Compose / curl / openssl（已安装跳过）
 #   2. 自动生成 deploy/.env（数据库/Redis 密码、SIP 外网地址等）
-#   3. 通过 apt 安装/启动 MySQL 与 Redis，首次运行自动导入 SQL
-#   4. 启动 Asterisk、后端、前端；MaxKB 默认不安装，--with-maxkb 可选启用
+#   3. 通过 apt 安装 MySQL、Redis、Maven 与 OpenJDK 17，首次运行自动导入 SQL
+#   4. 宿主机 Maven 构建后端 JAR，Docker 运行 Asterisk/后端/前端；MaxKB 默认不安装
 #
 # 说明：
-#   - MySQL、Redis 通过 apt 安装在宿主机；Asterisk/MaxKB/后端/前端 运行在 Docker。
+#   - MySQL、Redis、Maven、JDK 通过 apt 安装在宿主机；Asterisk/后端/前端 运行在 Docker。
+#   - 后端 JAR 在宿主机构建，Docker 镜像只包含 JRE，不再拉取 Maven 基础镜像。
 #   - Asterisk 使用 host 网络，直接占用 5060/5038/10000-20000 端口。
 #   - 重复执行不会重复初始化数据库，也不会覆盖已有 deploy/.env。
 # ============================================================================
@@ -398,6 +399,47 @@ ensure_redis() {
   configure_redis
 }
 
+# ---------- Maven（宿主机构建后端 JAR） ----------
+ensure_maven() {
+  if ! command -v mvn >/dev/null 2>&1; then
+    log "未检测到 Maven，开始安装 maven..."
+    install_pkgs maven
+  else
+    log "Maven 已安装，跳过"
+  fi
+
+  # Ubuntu 的 maven 包可能默认带 JDK 11，项目要求 Java 17
+  local java_major=0
+  if command -v java >/dev/null 2>&1; then
+    java_major="$(java -version 2>&1 | awk -F'"' '/version/{print $2; exit}' | cut -d. -f1)"
+  fi
+  if [ "${java_major:-0}" -lt 17 ]; then
+    log "安装 OpenJDK 17..."
+    install_pkgs openjdk-17-jdk
+  fi
+
+  local jdk17
+  jdk17="$(ls -d /usr/lib/jvm/java-17-openjdk-* 2>/dev/null | head -n1 || true)"
+  if [ -n "$jdk17" ]; then
+    export JAVA_HOME="$jdk17"
+    export PATH="$JAVA_HOME/bin:$PATH"
+  fi
+
+  java_major="$(java -version 2>&1 | awk -F'"' '/version/{print $2; exit}' | cut -d. -f1)"
+  if [ "${java_major:-0}" -lt 17 ]; then
+    die "未找到 JDK 17，请先安装 openjdk-17-jdk（项目要求 Java 17）"
+  fi
+  log "Maven 与 JDK 17 已就绪"
+  mvn -version 2>&1 | head -n1
+}
+
+build_backend_jar() {
+  log "使用宿主机 Maven 构建后端 JAR（首次需下载依赖，耗时较长）..."
+  (cd "$BACKEND_DIR" && mvn -B -Dmaven.test.skip=true -pl smart-boot -am package)
+  cp "$BACKEND_DIR/smart-boot/target/smart-boot-exec.jar" "$BACKEND_DIR/smart-boot-exec.jar"
+  log "后端 JAR 构建完成: $BACKEND_DIR/smart-boot-exec.jar"
+}
+
 # ---------- 基础工具 ----------
 ensure_base_tools() {
   local missing=()
@@ -493,6 +535,15 @@ prepare_env() {
   if ! grep -q '^ASTERISK_BASE_IMAGE=' "$ENV_FILE"; then
     set_env_value ASTERISK_BASE_IMAGE "andrius/asterisk:22"
   fi
+  if ! grep -q '^BACKEND_RUNTIME_IMAGE=' "$ENV_FILE"; then
+    set_env_value BACKEND_RUNTIME_IMAGE "eclipse-temurin:17-jre"
+  fi
+  if ! grep -q '^NODE_IMAGE=' "$ENV_FILE"; then
+    set_env_value NODE_IMAGE "node:22-alpine"
+  fi
+  if ! grep -q '^NGINX_IMAGE=' "$ENV_FILE"; then
+    set_env_value NGINX_IMAGE "nginx:1.27-alpine"
+  fi
 
   # 加载最终配置
   set -a
@@ -509,6 +560,9 @@ prepare_env() {
   ASTERISK_IMAGE="${ASTERISK_IMAGE:-docker.qidiangk.com/smart/asterisk:22}"
   ASTERISK_BASE_IMAGE="${ASTERISK_BASE_IMAGE:-andrius/asterisk:22}"
   MAXKB_IMAGE="${MAXKB_IMAGE:-registry.fit2cloud.com/maxkb/maxkb:v2.10.5-lts}"
+  BACKEND_RUNTIME_IMAGE="${BACKEND_RUNTIME_IMAGE:-eclipse-temurin:17-jre}"
+  NODE_IMAGE="${NODE_IMAGE:-node:22-alpine}"
+  NGINX_IMAGE="${NGINX_IMAGE:-nginx:1.27-alpine}"
 }
 
 maxkb_enabled() {
@@ -639,7 +693,15 @@ build_app_images() {
     log "后端/前端镜像已存在，跳过构建（代码更新请加 --build）"
     return
   fi
-  log "构建后端镜像（首次需下载 Maven 依赖，耗时较长）..."
+  # 预构建 JAR 优先：backend/smart-boot-exec.jar 已随源码树附带（3.2.18，含全部累计修复），
+  # 免 Maven 构建，新服务器无需访问 Maven 仓库；需要从源码重构建时加 --build-backend
+  if [ -f "$BACKEND_DIR/smart-boot-exec.jar" ]; then
+    log "检测到预构建后端 JAR（backend/smart-boot-exec.jar），跳过 Maven 构建"
+  else
+    ensure_maven
+    build_backend_jar
+  fi
+  log "构建后端运行时镜像..."
   compose build backend
   log "构建前端镜像..."
   compose build frontend

@@ -83,9 +83,9 @@ public class RealtimeSessionRunner {
                     // 模型连接关闭 / 出错 / 挂机后模型关闭：会话终止
                     break;
                 }
-                // ── 2.1 转人工：Queue() 排队 → 判定结果 → 回切 AI 客服 ──
-                // 坐席未接听/排队超时/坐席挂断均回切继续服务（返回 true 则主循环重新等待），
-                // 通道已挂断或回切失败返回 false，主循环收尾
+                // ── 2.1 转人工：Queue() 排队 → 判定结果 → 未接通回切 AI / 已接听结束整通 ──
+                // 仅坐席未接听、排队超时时回切继续服务（返回 true 则主循环重新等待）；
+                // 坐席接听后结束通话、通道已挂断或回切失败均返回 false，主循环收尾
                 TransferRequest transferRequest = session.takeTransferRequest();
                 if (Fc.isNull(transferRequest) || !queueTransfer.transfer(support, session, transferRequest)) {
                     break;

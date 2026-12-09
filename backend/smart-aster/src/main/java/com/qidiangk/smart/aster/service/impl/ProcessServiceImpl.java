@@ -122,7 +122,7 @@ public class ProcessServiceImpl implements IProcessService {
                 callInfoDetailDO.setCallId(callInfoDO.getId());
                 callInfoDetailDO.setTenantCode(callInfoDO.getTenantCode());
 
-                if (typeEnum == CallMessageTypeEnum.TRANSFER) {
+                if (typeEnum == CallMessageTypeEnum.TRANSFER || typeEnum == CallMessageTypeEnum.TRANSFER_TALK) {
                     CallTransferInfoDO callTransferInfoDO = callTransferInfoDao.getNewByCallId(callInfoDO.getId());
                     if (callTransferInfoDO != null) {
                         callInfoDetailDO.setTransferId(callTransferInfoDO.getId());

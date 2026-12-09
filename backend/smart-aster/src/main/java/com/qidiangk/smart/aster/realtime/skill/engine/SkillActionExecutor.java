@@ -323,11 +323,22 @@ public class SkillActionExecutor {
             log.warn("[Skill] TRANSFER 动作未配置转接参数, 已跳过");
             return null;
         }
-        String seat = transfer.getSeatName();
+        String seat = Fc.isNull(toolArgs) ? null : toolArgs.getStr("seatName");
+        if (Fc.isBlank(seat) && Fc.notNull(toolArgs)) {
+            seat = toolArgs.getStr("seat_name");
+        }
+        if (Fc.isBlank(seat) && Fc.notNull(toolArgs)) {
+            seat = toolArgs.getStr("queueName");
+        }
+        if (Fc.isBlank(seat)) {
+            seat = transfer.getSeatName();
+        }
         if (Fc.isBlank(seat)) {
             log.warn("[Skill] TRANSFER 动作未配置坐席组, 已跳过, channel={}", context.getChannelName());
             return null;
         }
+        // 动作配置和模型入参都可能包含 ${} 占位符（如 ${坐席组}）
+        seat = SkillSupport.render(seat, context);
         int ringTime = Fc.toInt(transfer.getRingTime(), 10);
         // 解析转人工前播报配置（可选）
         String announceContent = null;

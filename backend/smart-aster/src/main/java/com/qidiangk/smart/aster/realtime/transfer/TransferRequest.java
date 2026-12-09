@@ -20,7 +20,8 @@ package com.qidiangk.smart.aster.realtime.transfer;
  *                   非正数视为未配置并按 {@link #DEFAULT_TIMEOUT_SECONDS} 兜底
  *                   （timeout 为 0 时 {@code Queue()} 永不超时，会把用户无限期挂在排队音乐上）
  * @param dialString 直呼的完整拨号串（含 {@code PJSIP/} 前缀，由调用方渲染），队列模式为 {@code null}
- * @param resumeAfter 转接结束后是否回切 AI 客服：true=回切继续服务；false=转接结束即挂断整通电话
+ * @param resumeAfter 坐席未接通时是否回切 AI 客服：true=回切继续服务；false=直接挂断。
+ *                    坐席一旦接听并结束通话，无论该值为何都挂断整通电话，不再回切 AI
  * @author mr.g
  */
 public record TransferRequest(String queueName, int ringTime, String dialString, boolean resumeAfter) {
@@ -32,7 +33,7 @@ public record TransferRequest(String queueName, int ringTime, String dialString,
         ringTime = ringTime > 0 ? ringTime : DEFAULT_TIMEOUT_SECONDS;
     }
 
-    /** 队列转接请求：呼叫者入队由 {@code Queue()} 完成 */
+    /** 队列转接请求：呼叫者入队由 {@code Queue()} 完成；未接通时默认回切 AI */
     public TransferRequest(String queueName, int ringTime) {
         this(queueName, ringTime, null, true);
     }

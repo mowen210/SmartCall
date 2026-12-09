@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * MaxKB 知识库同步服务。
@@ -72,6 +73,191 @@ public class MaxKbKnowledgeService {
             result.add(row);
         }
         return result;
+    }
+
+    // ───────────────────────── 知识库检索（实时通话工具用） ─────────────────────────
+
+    /** 段落缓存 TTL：管理端接口拉全量段落代价高，命中测试式检索按缓存匹配即可 */
+    private static final java.time.Duration PARAGRAPH_CACHE_TTL = java.time.Duration.ofMinutes(10);
+
+    private final java.util.concurrent.ConcurrentHashMap<String, CachedParagraphs> paragraphCache =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static final class CachedParagraphs {
+        final List<Map<String, Object>> paragraphs;
+        final java.time.Instant expireAt;
+
+        CachedParagraphs(List<Map<String, Object>> paragraphs) {
+            this.paragraphs = paragraphs;
+            this.expireAt = java.time.Instant.now().plus(PARAGRAPH_CACHE_TTL);
+        }
+    }
+
+    /**
+     * 检索知识库段落：拉取全量段落（带缓存）后按字符二元组相关度本地匹配。
+     * <br/>
+     * 实时通话工具 {@code search_knowledge_base} 使用；MaxKB 侧语义检索接口按版本差异较大，
+     * 这里复用已验证的管理端段落列表接口，保证可用性。
+     *
+     * @param knowledgeId 知识库 ID
+     * @param query       客户问题原文
+     * @param topK        返回条数
+     * @return 命中段落（title/content/score，按相关度降序）；未命中或不可用返回空列表
+     */
+    public List<Map<String, Object>> searchParagraphs(String knowledgeId, String query, int topK) {
+        if (knowledgeId == null || knowledgeId.isBlank() || query == null || query.isBlank()) {
+            return List.of();
+        }
+        List<Map<String, Object>> paragraphs = paragraphs(knowledgeId);
+        if (paragraphs.isEmpty()) {
+            return List.of();
+        }
+        Set<String> shingles = bigrams(query);
+        List<Map<String, Object>> scored = new ArrayList<>();
+        for (Map<String, Object> paragraph : paragraphs) {
+            String title = String.valueOf(paragraph.getOrDefault("title", ""));
+            String problems = String.valueOf(paragraph.getOrDefault("problems", ""));
+            String content = String.valueOf(paragraph.getOrDefault("content", ""));
+            String haystack = title + "\n" + problems + "\n" + content;
+            double score = shingles.isEmpty() ? 0.0 : overlap(haystack, shingles);
+            if (!query.isBlank() && haystack.contains(query.trim())) {
+                score = Math.min(1.0, score + 0.3);
+            }
+            if (score < 0.25) {
+                continue;
+            }
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("title", title);
+            row.put("content", content);
+            row.put("score", Math.round(score * 1000) / 1000.0);
+            scored.add(row);
+        }
+        scored.sort((a, b) -> Double.compare((double) b.get("score"), (double) a.get("score")));
+        return scored.subList(0, Math.min(Math.max(1, topK), scored.size()));
+    }
+
+    /** 分页拉取知识库全部段落（带缓存）。
+     * <br/>
+     * MaxKB 的结构是 知识库 → 文档 → 段落：段落接口挂在文档下（/document/{docId}/paragraph），
+     * 没有按知识库直连段落的路由，直连会 404；因此先分页列文档，再逐文档分页拉段落。
+     */
+    private List<Map<String, Object>> paragraphs(String knowledgeId) {
+        CachedParagraphs cached = paragraphCache.get(knowledgeId);
+        if (cached != null && java.time.Instant.now().isBefore(cached.expireAt)) {
+            return cached.paragraphs;
+        }
+        List<Map<String, Object>> list = new ArrayList<>();
+        String token = token();
+        // ── 1. 分页列文档 ──
+        List<String> documentIds = new ArrayList<>();
+        for (int page = 1; page <= 20; page++) {
+            JsonNode root = get(apiBase() + "/workspace/default/knowledge/" + knowledgeId
+                    + "/document?page=" + page + "&page_size=50", token);
+            JsonNode data = root.path("data");
+            JsonNode records = data.path("records");
+            if (!records.isArray()) {
+                records = data.isArray() ? data : data.path("data");
+            }
+            if (!records.isArray()) {
+                break;
+            }
+            int before = documentIds.size();
+            for (JsonNode item : records) {
+                String docId = text(item, "id");
+                if (!docId.isBlank()) {
+                    documentIds.add(docId);
+                }
+            }
+            if (records.size() == 0 || documentIds.size() == before) {
+                break;
+            }
+        }
+        if (documentIds.isEmpty()) {
+            paragraphCache.put(knowledgeId, new CachedParagraphs(list));
+            return list;
+        }
+        // ── 2. 逐文档分页拉段落 ──
+        for (String docId : documentIds) {
+            for (int page = 1; page <= 20; page++) {
+                JsonNode root = get(apiBase() + "/workspace/default/knowledge/" + knowledgeId
+                        + "/document/" + docId + "/paragraph?page=" + page + "&page_size=100", token);
+                JsonNode data = root.path("data");
+                JsonNode records = data.path("records");
+                if (!records.isArray()) {
+                    records = data.isArray() ? data : data.path("data");
+                }
+                if (!records.isArray()) {
+                    break;
+                }
+                int before = list.size();
+                for (JsonNode item : records) {
+                    String content = text(item, "content");
+                    if (content.isBlank()) {
+                        continue;
+                    }
+                    Map<String, Object> row = new LinkedHashMap<>();
+                    row.put("id", text(item, "id"));
+                    row.put("title", firstText(item, "title", "name"));
+                    row.put("content", content);
+                    row.put("problems", problems(item));
+                    list.add(row);
+                }
+                if (records.size() == 0 || list.size() == before) {
+                    break;
+                }
+            }
+        }
+        paragraphCache.put(knowledgeId, new CachedParagraphs(list));
+        return list;
+    }
+
+    /** 关联问题列表：兼容数组对象与字符串两种返回 */
+    private String problems(JsonNode item) {
+        JsonNode problem = item.path("problem");
+        if (problem.isArray()) {
+            StringBuilder sb = new StringBuilder();
+            for (JsonNode node : problem) {
+                String value = node.isTextual() ? node.asText("") : firstText(node, "content", "problem");
+                if (!value.isBlank()) {
+                    if (sb.length() > 0) {
+                        sb.append('\n');
+                    }
+                    sb.append(value);
+                }
+            }
+            return sb.toString();
+        }
+        return text(item, "problem");
+    }
+
+    /** 查询词与文本的字符二元组重合度（0~1），中文短问句的轻量相关度 */
+    private double overlap(String haystack, Set<String> shingles) {
+        if (shingles.isEmpty()) {
+            return 0.0;
+        }
+        int matched = 0;
+        for (String shingle : shingles) {
+            if (haystack.contains(shingle)) {
+                matched++;
+            }
+        }
+        return (double) matched / shingles.size();
+    }
+
+    /** 去掉标点后取相邻字符二元组 */
+    private Set<String> bigrams(String text) {
+        String normalized = text == null ? "" : text.replaceAll("[\\s，。？！、,.?!:：;；\"']", "");
+        Set<String> set = new java.util.LinkedHashSet<>();
+        if (normalized.length() < 2) {
+            if (!normalized.isEmpty()) {
+                set.add(normalized);
+            }
+            return set;
+        }
+        for (int i = 0; i < normalized.length() - 1; i++) {
+            set.add(normalized.substring(i, i + 2));
+        }
+        return set;
     }
 
     private String token() {
@@ -138,7 +324,8 @@ public class MaxKbKnowledgeService {
         }
         int code = root.path("code").asInt(response.statusCode());
         if (response.statusCode() >= 400 || (code != 0 && code != 200)) {
-            throw new IllegalStateException("MaxKB：" + message(root));
+            throw new IllegalStateException("MaxKB 接口 " + request.uri().getPath()
+                    + " 返回异常(" + message(root) + ")");
         }
         return root;
     }

@@ -8,7 +8,6 @@ import com.qidiangk.smart.aster.handler.nodes.NodeGranter;
 import com.qidiangk.smart.aster.handler.nodes.NodeResult;
 import com.qidiangk.smart.aster.pojo.UserIntent;
 import com.qidiangk.smart.aster.service.IProcessService;
-import com.qidiangk.smart.aster.service.support.QueueNameMapper;
 import com.qidiangk.smart.aster.utils.RecordUtil;
 import jakarta.validation.constraints.NotNull;
 import lombok.RequiredArgsConstructor;
@@ -42,38 +41,37 @@ public class TransferGranter implements NodeGranter<UserIntent.Node.TransferNode
             nodeContext.getSupport().playback(node.getStartAnswer());
         }
 
-        // 生成转人工以后的录音文件
-        String monitorId = nodeContext.getSupport().mixMonitor(RecordUtil.getServerRecord());
-
-        // 执行转接：页面配置的是坐席组显示名（可能是中文），Asterisk 队列名必须是 ASCII。
-        // 坐席签入时按 QueueNameMapper 创建队列，转接侧必须做同样映射，否则会入错或找不到队列。
-        String queueName = QueueNameMapper.toAsteriskName(node.getQueueName());
-        if (!queueName.equals(node.getQueueName())) {
-            log.info("转人工队列名映射, 配置={}, 实际={}", node.getQueueName(), queueName);
-        }
-        nodeContext.getSupport().exec("queue", queueName, "cn", "", "", Fc.toStr(node.getRingTime()));
-        String queueStatus = null;
-        String abandoned = null;
-        String answeredTime = null;
+        // 优先复用通话接通时启动的主录音；只有主录音缺失时才生成转人工临时录音。
+        // 同一通道重复 MixMonitor 在部分 Asterisk 版本上会失败或提前停掉主录音，导致人工段无声。
+        String monitorId = null;
+        boolean transferMonitorStarted = false;
         try {
-            queueStatus = nodeContext.getSupport().getVariable("QUEUESTATUS");
-            abandoned = nodeContext.getSupport().getVariable("ABANDONED");
-            answeredTime = nodeContext.getSupport().getVariable("ANSWEREDTIME");
+            monitorId = nodeContext.getSupport().getVariable(VariableNameEnum.RECORD_ID.getName());
         } catch (Exception e) {
-            log.warn("读取转接结果变量失败, channel={}==>>{}", nodeContext.getSupport().getName(), e.getMessage());
+            log.warn("读取通话主录音ID失败, 将启动转人工临时录音, channel={}==>>{}",
+                    nodeContext.getSupport().getName(), e.getMessage());
         }
-        // ABANDONED 仅在呼叫者进入队列后写入：FALSE=坐席已接听；TRUE=未接听/超时；未写入说明队列不存在或未入队。
-        boolean isSuccess = "FALSE".equalsIgnoreCase(abandoned) || Fc.toInt(answeredTime, 0) > 0;
-        log.info("转人工结果, queue={}, 成功={}, ABANDONED={}, QUEUESTATUS={}, ANSWEREDTIME={}",
-                queueName, isSuccess, abandoned, queueStatus, answeredTime);
+        if (Fc.isBlank(monitorId)) {
+            monitorId = nodeContext.getSupport().mixMonitor(RecordUtil.getServerRecord());
+            transferMonitorStarted = Fc.isNotBlank(monitorId);
+        }
 
-        // 停止录音
-        try {
-            // 将录音文件保存到通道中，监听会保存到数据库
-            nodeContext.getSupport().setVariable(VariableNameEnum.TRANSFER_RECORD_ID.getName(), monitorId);
-            nodeContext.getSupport().stopMixMonitor(monitorId);
-        } catch (Exception e) {
-            log.error("转人工录音停止失败, channel={}", nodeContext.getSupport().getName(), e);
+        // 执行转接
+        nodeContext.getSupport().exec("queue", node.getQueueName(), "cn", "", "", Fc.toStr(node.getRingTime()));
+//            nodeContext.getSupport().getVariable("QUEUESTATUS")// 转接状态 如果接听了这个值是CONTINUE
+        // 如果ABANDONED=TRUE,代表未接听电话
+        boolean isSuccess = Fc.notEqualsValue(nodeContext.getSupport().getVariable("ABANDONED"), "TRUE");
+        log.info("当前是否转接成功=={}", isSuccess);
+
+        // 仅停止本节点启动的临时录音；主录音留给通话挂机时由框架统一收尾上传。
+        if (transferMonitorStarted) {
+            try {
+                // 将录音文件保存到通道中，监听会保存到数据库
+                nodeContext.getSupport().setVariable(VariableNameEnum.TRANSFER_RECORD_ID.getName(), monitorId);
+                nodeContext.getSupport().stopMixMonitor(monitorId);
+            } catch (Exception e) {
+                log.error("转人工临时录音停止失败, channel={}", nodeContext.getSupport().getName(), e);
+            }
         }
 
         if (isSuccess) {

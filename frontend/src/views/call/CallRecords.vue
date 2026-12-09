@@ -502,7 +502,7 @@ onUnmounted(() => {
           <div class="section-label">对话转写</div>
           <div class="transcript">
             <div v-for="(t, i) in activeTranscript" :key="i" class="bubble-row" :class="t.role">
-              <span class="bubble-avatar">{{ t.role === 'ai' ? 'AI' : '客' }}</span>
+              <span class="bubble-avatar">{{ t.role === 'ai' ? 'AI' : t.role === 'transferTalk' ? '人' : t.role === 'transfer' ? '转' : '客' }}</span>
               <div class="bubble">
                 <div class="bubble-text">{{ t.text }}</div>
                 <div class="bubble-time">{{ t.time }}</div>
@@ -823,6 +823,14 @@ onUnmounted(() => {
   background: var(--purple-soft);
   color: var(--purple);
 }
+.bubble-row.transfer .bubble-avatar {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+.bubble-row.transferTalk .bubble-avatar {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
 .bubble {
   max-width: 82%;
   background: var(--card-2);
@@ -834,6 +842,14 @@ onUnmounted(() => {
   background: var(--primary-soft);
   border-color: transparent;
   border-radius: 10px 4px 10px 10px;
+}
+.bubble-row.transfer .bubble {
+  background: var(--warning-soft);
+  border-color: transparent;
+}
+.bubble-row.transferTalk .bubble {
+  background: var(--primary-soft);
+  border-color: transparent;
 }
 .bubble-text {
   font-size: 12.5px;

@@ -123,7 +123,6 @@ public class RealtimeCallSession implements RealtimeSessionListener, RealtimeSpe
     private final TurnContext turnContext;
     @Getter
     private final String channelName;
-
     /** 单线程控制事件循环：控制面状态的唯一读写线程 */
     private final ExecutorService control;
 
@@ -333,6 +332,15 @@ public class RealtimeCallSession implements RealtimeSessionListener, RealtimeSpe
         this.modelSession = modelSession;
         this.turnContext.setSpeaker(this);
         this.turnContext.setCallControl(this);
+    }
+
+    /**
+     * 本次通话的模型配置（只读）。
+     * <br/>
+     * 转人工结束后的人工段录音转写复用智能体模型 API KEY，避免再单独配置一份语音识别密钥。
+     */
+    public RealtimeSessionConfig config() {
+        return config;
     }
 
     /**

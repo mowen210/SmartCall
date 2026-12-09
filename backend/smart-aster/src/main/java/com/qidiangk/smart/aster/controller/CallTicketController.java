@@ -221,7 +221,10 @@ public class CallTicketController {
                     continue;
                 }
                 Map<String, Object> row = new LinkedHashMap<>();
-                row.put("role", item.getType() != null && item.getType() == 1 ? "ai" : "user");
+                Integer type = item.getType();
+                // 0=用户 1=AI客服 2=转人工事件 3=人工通话转写；转接/人工段必须单独标识，不能混成用户发言
+                row.put("role", type == null ? "user" : (type == 1 ? "ai"
+                        : (type == 2 ? "transfer" : (type == 3 ? "transferTalk" : "user"))));
                 row.put("text", item.getMessage());
                 row.put("time", relativeTime(call.getCallTime(), item.getCreateTime()));
                 transcript.add(row);

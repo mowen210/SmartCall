@@ -72,7 +72,7 @@ function openConfig(agent, isNew = false) {
     kb: agent.kb || '',
     kbId: agent.kbId || '',
     welcome: agent.greeting || '您好，我是' + agent.name + '，很高兴为您服务。',
-    prompt: '你是 SmartCall 的' + agent.name + '，请使用简洁、礼貌、专业的中文回答客户问题。',
+    prompt: agent.prompt || ('你是 SmartCall 的' + agent.name + '，请使用简洁、礼貌、专业的中文回答客户问题。'),
     temperature: 0.7,
     maxTurns: 20,
   })

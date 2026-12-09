@@ -75,6 +75,16 @@ public class AgentDO extends TenantEntity {
     @Schema(description = "提示词")
     private String instructions;
     /**
+     * MaxKB 知识库名称（页面配置，运行期仅展示）
+     */
+    @Schema(description = "MaxKB知识库名称")
+    private String kb;
+    /**
+     * MaxKB 知识库 ID（绑定后实时通话可通过知识库检索工具查询该库）
+     */
+    @Schema(description = "MaxKB知识库ID")
+    private String kbId;
+    /**
      * VAD 检测阈值 [-1.0, 1.0]，值越低越灵敏，嘈杂环境建议调高
      */
     @Schema(description = "VAD 检测阈值 [-1.0, 1.0]，值越低越灵敏，嘈杂环境建议调高")

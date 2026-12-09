@@ -20,8 +20,8 @@ public interface SkillConstants {
 
     /**
      * 排队应用选项：
-     * c=坐席挂断后返回调用方（回切 AI 客服的前提，缺省则整通电话随之挂断）；
-     * n=排队超时不再重试，立即返回调用方
+     * c=坐席挂断后返回调用方，便于系统先写转接留痕再主动挂断客户通道；
+     * n=排队超时不再重试，立即返回调用方（未接通时据此回切 AI）
      */
     String QUEUE_OPTIONS = "cn";
 
@@ -38,7 +38,7 @@ public interface SkillConstants {
 
     /**
      * 拨号应用选项：g=被叫（坐席）挂断后主叫回到调用方（{@code EXEC Dial} 返回），
-     * 是转接结束后回切 AI 客服的前提；缺省则坐席挂断会连带挂断主叫。
+     * 便于系统先写转接留痕再主动挂断客户通道；未接通时仍可回切 AI。
      */
     String DIAL_OPTIONS = "g";
 
@@ -61,6 +61,14 @@ public interface SkillConstants {
 
     /** 接通坐席前的排队等待时长（秒） */
     String VAR_QUEUE_WAIT = "QUEUEWAIT";
+
+    /** {@code Dial()} 写入的整段耗时（含振铃与通话） */
+    String VAR_DIAL_TOTAL_TIME = "DIALEDTIME";
+    /** {@code Dial()} 写入的坐席接听后通话秒数（与队列同名变量复用） */
+    String VAR_DIAL_ANSWERED_TIME = "ANSWEREDTIME";
+
+    /** MixMonitor 应用名（分轨录音用，与框架一致） */
+    String MIX_MONITOR_APP = "MixMonitor";
 
     // ─────────────── 转人工：回切 AI 客服的播报 ───────────────
 

@@ -14,7 +14,13 @@ import top.jpower.core.util.utils.Fc;
 public enum CallMessageTypeEnum implements ArrayValuable<CallMessageTypeEnum> {
     USER(0, "用户消息"),
     KF(1, "客服消息"),
-    TRANSFER(2, "转接客服");
+    TRANSFER(2, "转接客服"),
+    /**
+     * 人工通话段录音转写：转人工结束后对人工段录音做 ASR，按句写入对话流水。
+     * <br/>
+     * 与 {@link #TRANSFER}（转接事件留痕）区分，便于前端用“人工”气泡展示坐席对话内容。
+     */
+    TRANSFER_TALK(3, "人工通话转写");
 
     private final Integer code;
     @Getter
